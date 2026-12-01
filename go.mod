@@ -1,4 +1,4 @@
-module github.com/rickyhartono95/weighbridge-agent
+module github.com/rickyhartono95/universal-weightbridge-service
 
 go 1.27.4
 
