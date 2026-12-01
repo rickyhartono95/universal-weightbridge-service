@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "station_code": "WB-01",
+  "station_name": "",
+  "remarks": "",
+  "listen": {
+    "host": "127.0.0.1",
+    "port": 8765,
+    "allow_lan_read": false,
+    "allow_remote_control": false,
+    "allowed_origins": [
+      "*"
+    ]
+  },
+  "source": {
+    "type": "sim",
+    "serial": {
+      "port": "COM3",
+      "baud_rate": 9600,
+      "data_bits": 8,
+      "parity": "none",
+      "stop_bits": "1",
+      "read_timeout_ms": 200,
+      "reconnect_ms": 3000
+    },
+    "sim": {
+      "enabled": true,
+      "tick_ms": 100,
+      "start_grams": 0,
+      "sweep_grams": 0,
+      "start_unstable_ms": 2000
+    }
+  },
+  "protocol": {
+    "id": "toledo_continuous",
+    "description": "STX + 3 status bytes + 6-digit weight + 6-digit tare + CR, no decimal point in the frame",
+    "frame": {
+      "start_hex": "02",
+      "end_hex": "0d",
+      "max_bytes": 64,
+      "inter_char_timeout_ms": 250
+    },
+    "parse": {
+      "type": "regex",
+      "regex": "^\u0002(?P\u003csign\u003e[ +-])(?P\u003cstable\u003e[SM])(?P\u003cunit\u003e.)(?P\u003cweight\u003e[ 0-9]{6})(?P\u003ctare\u003e[ 0-9]{6})\r$",
+      "weight_group": "weight",
+      "sign_group": "sign",
+      "unit_group": "unit",
+      "stable_group": "stable",
+      "stable_true_regex": "^S$"
+    },
+    "decimals": 1,
+    "unit": "kg",
+    "multiplier": 1,
+    "checksum": {
+      "type": "none",
+      "length": 0,
+      "skip": 0,
+      "hex": false
+    },
+    "sim": {
+      "frame_template": "\u0002{sign}{stable}k{weight}{tare}\r",
+      "weight_width": 6,
+      "weight_pad": "0",
+      "tare_width": 6,
+      "stable_token": "S",
+      "motion_token": "M",
+      "positive_token": " ",
+      "negative_token": "-"
+    }
+  },
+  "stability": {
+    "mode": "hardware",
+    "window_ms": 2000,
+    "tolerance_grams": 500,
+    "min_frames": 5,
+    "min_weight_grams": 0,
+    "max_weight_grams": 200000000
+  },
+  "capture": {
+    "timeout_ms": 5000,
+    "lock_seconds": 3,
+    "require_stable": true,
+    "allow_simulated": false,
+    "max_weight_grams": 200000000
+  },
+  "security": {
+    "config_password_hash": "",
+    "session_ttl_seconds": 3600
+  },
+  "watchdog": {
+    "enabled": true,
+    "no_frame_seconds": 45,
+    "check_interval_seconds": 5,
+    "max_reopens": 3,
+    "restart_exit_code": 2
+  },
+  "log": {
+    "level": "info",
+    "file": "",
+    "ring_frames": 10000
+  }
+}
