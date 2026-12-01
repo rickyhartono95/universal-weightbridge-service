@@ -4,9 +4,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 )
@@ -17,20 +17,20 @@ import (
 // A weighbridge number travels to an invoice, and 12.45 that is really 12.4499999 is a dispute
 // waiting to happen.
 type Frame struct {
-	Seq         uint64 `json:"seq"`
-	WeightGrams int64  `json:"weight_grams"`
+	Seq         uint64  `json:"seq"`
+	WeightGrams int64   `json:"weight_grams"`
 	Weight      float64 `json:"weight"`
-	Unit        string `json:"unit"`
-	Decimals    int    `json:"decimals"`
-	Stable      bool   `json:"stable"`
-	Motion      bool   `json:"motion"`
-	Overload    bool   `json:"overload"`
-	Plausible   bool   `json:"plausible"`
-	Raw         string `json:"raw"`
-	SeqMs       int64  `json:"device_ts_ms"`
-	AgeMs       int64  `json:"age_ms"`
-	Simulated   bool   `json:"simulated"`
-	Station     string `json:"station_code"`
+	Unit        string  `json:"unit"`
+	Decimals    int     `json:"decimals"`
+	Stable      bool    `json:"stable"`
+	Motion      bool    `json:"motion"`
+	Overload    bool    `json:"overload"`
+	Plausible   bool    `json:"plausible"`
+	Raw         string  `json:"raw"`
+	SeqMs       int64   `json:"device_ts_ms"`
+	AgeMs       int64   `json:"age_ms"`
+	Simulated   bool    `json:"simulated"`
+	Station     string  `json:"station_code"`
 }
 
 // CaptureResult is the answer to "give me one reading I can write a ticket from".
@@ -171,18 +171,7 @@ func (h *Hub) Ingest(frame []byte) {
 }
 
 func isChecksumError(err error) bool {
-	return err != nil && (contains(err.Error(), "checksum is") || contains(err.Error(), "checksum field"))
-}
-
-func contains(haystack, needle string) bool {
-	return len(haystack) >= len(needle) && (func() bool {
-		for i := 0; i+len(needle) <= len(haystack); i++ {
-			if haystack[i:i+len(needle)] == needle {
-				return true
-			}
-		}
-		return false
-	})()
+	return err != nil && (strings.Contains(err.Error(), "checksum is") || strings.Contains(err.Error(), "checksum field"))
 }
 
 func (h *Hub) publish(reading Reading, raw []byte) {
@@ -291,13 +280,17 @@ func (h *Hub) Subscribe() (int64, <-chan Frame) {
 	return id, ch
 }
 
+// Unsubscribe stops a subscriber.
+//
+// The channel is deliberately NOT closed. A publish copies the subscriber list under the lock and
+// sends outside it, so closing here would be a send on a closed channel — a panic that arrives at the
+// worst possible moment, when somebody closes the station tab while a truck is being weighed. Because
+// the channel is buffered and nothing sends to it once it is out of the map, a dropped subscriber is
+// simply garbage collected, and its reader (if any) ends on its own request context.
 func (h *Hub) Unsubscribe(id int64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if ch, ok := h.subs[id]; ok {
-		delete(h.subs, id)
-		close(ch)
-	}
+	delete(h.subs, id)
 }
 
 func (h *Hub) SubscriberCount() int {
@@ -405,15 +398,13 @@ func (h *Hub) Capture(ctx context.Context, requestID string) (CaptureResult, err
 			// rolled on and off between two clicks is a new capture even if the seconds match.
 			h.mu.Lock()
 			same := lockFor > 0 && time.Since(h.window.at) <= lockFor && h.window.weight == frame.WeightGrams && h.window.result.CaptureID != ""
+			previous := h.window.result
 			if same {
-				replay := h.window.result
+				h.mu.Unlock()
+				replay := previous
 				replay.Replayed = true
 				replay.RequestID = requestID
-				if requestID != "" {
-					h.captures[requestID] = replay
-					h.pruneCapturesLocked()
-				}
-				h.mu.Unlock()
+				h.remember(requestID, replay)
 				return replay, nil
 			}
 			h.window = struct {
@@ -421,11 +412,9 @@ func (h *Hub) Capture(ctx context.Context, requestID string) (CaptureResult, err
 				at     time.Time
 				result CaptureResult
 			}{weight: frame.WeightGrams, at: time.Now(), result: result}
-			if requestID != "" {
-				h.captures[requestID] = result
-				h.pruneCapturesLocked()
-			}
 			h.mu.Unlock()
+
+			h.remember(requestID, result)
 			return result, nil
 		}
 
@@ -439,9 +428,17 @@ func (h *Hub) Capture(ctx context.Context, requestID string) (CaptureResult, err
 	}
 }
 
-// pruneCapturesLocked keeps the idempotency map from growing forever on a station that has been up
-// for months. Oldest entries go first; the map holds a minute of captures at most.
-func (h *Hub) pruneCapturesLocked() {
+// remember stores the answer for a request_id so an offline queue can replay its write safely.
+//
+// It runs under captureMu, which Capture holds for its whole length — that is the lock that owns this
+// map, and saying so here is cheaper than discovering it later. The prune keeps a station that has
+// been up for months from growing the map without bound; the entries are interchangeable, so dropping
+// the oldest is the same as dropping any.
+func (h *Hub) remember(requestID string, result CaptureResult) {
+	if requestID == "" {
+		return
+	}
+	h.captures[requestID] = result
 	if len(h.captures) <= 512 {
 		return
 	}
@@ -474,8 +471,6 @@ func (h *Hub) Config() Config {
 	defer h.mu.RUnlock()
 	return h.cfg
 }
-
-var errNoSuchRule = errors.New("no such rule")
 
 func newID() string {
 	buf := make([]byte, 16)

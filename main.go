@@ -19,6 +19,19 @@ import (
 // Version is stamped at build time: `-ldflags "-X main.Version=$(git describe)"`.
 var Version = "dev"
 
+// Exit codes are part of the contract with whatever supervises this process.
+//
+//	0  stopped when asked
+//	2  the line stayed silent through every reopen, so a supervisor should start a clean process
+//	3  the HTTP listener could not bind (another copy is already running, or the port is taken)
+//
+// A person reading `systemctl status` after an incident should not have to guess which of the three
+// happened; each has a different fix.
+const (
+	exitWatchdogGaveUp = 2
+	exitListenerFailed = 3
+)
+
 //go:embed web/index.html
 var webFS embed.FS
 
@@ -128,8 +141,11 @@ func main() {
 			log.Warn("SIMULATOR MODE: every reading is invented. Captures are refused unless capture.allow_simulated is true.")
 		}
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Error("http server stopped", "err", err)
-			stop()
+			// A listener that cannot bind is not a shutdown. It exits with its own code so a
+			// supervisor and a person can tell "the port was taken" from "the line went quiet" and
+			// from an ordinary stop — the three have different fixes.
+			log.Error("cannot serve HTTP", "err", err, "hint", listenHint(addr, err))
+			os.Exit(exitListenerFailed)
 		}
 	}()
 
@@ -143,18 +159,18 @@ func main() {
 
 // agentRuntime owns everything that can be replaced by a config change.
 type agentRuntime struct {
-	mu        sync.Mutex
-	cfg       Config
-	proto     *Protocol
-	log       *slog.Logger
+	mu         sync.Mutex
+	cfg        Config
+	proto      *Protocol
+	log        *slog.Logger
 	configPath string
-	stats     *Stats
-	hub       *Hub
-	server    *Server
-	watchdog  *Watchdog
-	sessions  *Sessions
-	src       Source
-	srcCancel context.CancelFunc
+	stats      *Stats
+	hub        *Hub
+	server     *Server
+	watchdog   *Watchdog
+	sessions   *Sessions
+	src        Source
+	srcCancel  context.CancelFunc
 	rebuildKey string
 }
 
@@ -360,4 +376,16 @@ func splitHostPort(addr string) (string, int, bool) {
 
 func isLoopbackHost(host string) bool {
 	return host == "127.0.0.1" || host == "::1" || host == "localhost"
+}
+
+// listenHint says what to do about a failed bind, in the words of the person who has to do it.
+func listenHint(addr string, err error) string {
+	said := strings.ToLower(err.Error())
+	if strings.Contains(said, "address already in use") || strings.Contains(said, "only one usage of each socket address") {
+		return "another process already holds " + addr + " — most likely a second copy of this agent. Stop it, or set listen.port to something else. Only one agent may own a station."
+	}
+	if strings.Contains(said, "permission denied") {
+		return "the port " + addr + " needs a privilege this process does not have; ports below 1024 do, and a normal station should use 8765."
+	}
+	return "the agent could not listen on " + addr + "; check listen.host in the config and that the address exists on this machine."
 }

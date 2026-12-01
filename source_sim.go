@@ -38,8 +38,10 @@ func NewSimSource(cfg SimulatorConfig, proto *Protocol, stats *Stats, log *slog.
 	return &SimSource{cfg: cfg, proto: proto, stats: stats, log: log, target: cfg.StartGrams, sweep: cfg.SweepGrams, stable: true}
 }
 
-func (s *SimSource) Kind() string     { return "sim" }
-func (s *SimSource) Describe() string { return fmt.Sprintf("simulator at %d ms per frame", s.cfg.TickMs) }
+func (s *SimSource) Kind() string { return "sim" }
+func (s *SimSource) Describe() string {
+	return fmt.Sprintf("simulator at %d ms per frame", s.cfg.TickMs)
+}
 
 func (s *SimSource) Start(ctx context.Context, emit func([]byte)) {
 	s.mu.Lock()
@@ -154,9 +156,14 @@ func (s *SimSource) State() SimState {
 	}
 }
 
-func (s *SimSource) SetWeight(grams int64)  { s.mu.Lock(); s.target = grams; s.mu.Unlock() }
-func (s *SimSource) SetSweep(grams int64)   { s.mu.Lock(); s.sweep = grams; s.mu.Unlock() }
-func (s *SimSource) SetStable(stable bool)  { s.mu.Lock(); s.stable = stable; s.pinStable = true; s.mu.Unlock() }
+func (s *SimSource) SetWeight(grams int64) { s.mu.Lock(); s.target = grams; s.mu.Unlock() }
+func (s *SimSource) SetSweep(grams int64)  { s.mu.Lock(); s.sweep = grams; s.mu.Unlock() }
+func (s *SimSource) SetStable(stable bool) {
+	s.mu.Lock()
+	s.stable = stable
+	s.pinStable = true
+	s.mu.Unlock()
+}
 
 // Mute stops emitting without closing anything: it is how a pulled cable is tested, and therefore
 // how the watchdog and the "no frames" alarm are tested.

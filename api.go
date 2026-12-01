@@ -123,6 +123,20 @@ func (s *Server) requireLoopback(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
+// requireLocalWrite keeps the OTHER writes — capture, config — on the station until a password exists.
+//
+// Reading a weight may leave loopback when the operator asks for it. Writing may not: a capture turns
+// a reading into a ticket, and a config write decides what the scale means. Once a password is set,
+// the token is the permission and the station need not be the only machine — but with no password,
+// only the machine the agent runs on may write.
+func (s *Server) requireLocalWrite(w http.ResponseWriter, r *http.Request) bool {
+	if s.hub.Config().Security.ConfigPasswordHash != "" || isLoopback(clientIP(r)) {
+		return true
+	}
+	writeError(w, fail(403, "LOOPBACK_ONLY", "This agent has no config password, so writing is only allowed on the station itself. Set a password (POST /session/password) to allow writes from another machine."))
+	return false
+}
+
 // checkOrigin refuses a write that a browser says came from somewhere else, which is what stops a
 // stray page in the operator's browser from zeroing a scale.
 func (s *Server) checkOrigin(w http.ResponseWriter, r *http.Request) bool {
@@ -152,25 +166,25 @@ func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
 // --- readings ---------------------------------------------------------------------------------
 
 type HealthResponse struct {
-	Status            string         `json:"status"`
-	StationCode       string         `json:"station_code"`
-	StationName       string         `json:"station_name,omitempty"`
-	Version           string         `json:"version"`
-	GoVersion         string         `json:"go_version"`
-	UptimeSeconds     int64          `json:"uptime_seconds"`
-	Source            string         `json:"source"`
-	SourceDescription string         `json:"source_description"`
-	Simulated         bool           `json:"simulated"`
-	PortOpen          bool           `json:"port_open"`
-	LastFrameAgeMs    *int64         `json:"last_frame_age_ms"`
-	PausedForMs       *int64         `json:"silent_for_ms,omitempty"`
+	Status            string            `json:"status"`
+	StationCode       string            `json:"station_code"`
+	StationName       string            `json:"station_name,omitempty"`
+	Version           string            `json:"version"`
+	GoVersion         string            `json:"go_version"`
+	UptimeSeconds     int64             `json:"uptime_seconds"`
+	Source            string            `json:"source"`
+	SourceDescription string            `json:"source_description"`
+	Simulated         bool              `json:"simulated"`
+	PortOpen          bool              `json:"port_open"`
+	LastFrameAgeMs    *int64            `json:"last_frame_age_ms"`
+	PausedForMs       *int64            `json:"silent_for_ms,omitempty"`
 	Frames            map[string]uint64 `json:"frames"`
-	LastError         string         `json:"last_error,omitempty"`
-	Subscribers       int            `json:"subscribers"`
-	Protocol          map[string]any `json:"protocol"`
-	Watchdog          WatchdogState  `json:"watchdog"`
-	ConfigPasswordSet bool           `json:"config_password_set"`
-	Listen            map[string]any `json:"listen"`
+	LastError         string            `json:"last_error,omitempty"`
+	Subscribers       int               `json:"subscribers"`
+	Protocol          map[string]any    `json:"protocol"`
+	Watchdog          WatchdogState     `json:"watchdog"`
+	ConfigPasswordSet bool              `json:"config_password_set"`
+	Listen            map[string]any    `json:"listen"`
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -319,10 +333,7 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case frame, open := <-ch:
-			if !open {
-				return
-			}
+		case frame := <-ch:
 			writeSSE(w, "frame", frame)
 			flusher.Flush()
 		case <-heartbeat.C:
@@ -343,7 +354,7 @@ func writeSSE(w io.Writer, event string, payload any) {
 // handleCapture is the one call that turns a reading into money, so it is also the one that
 // refuses the most.
 func (s *Server) handleCapture(w http.ResponseWriter, r *http.Request) {
-	if !s.requireWriteAuth(w, r) || !s.checkOrigin(w, r) {
+	if !s.requireWriteAuth(w, r) || !s.requireLocalWrite(w, r) || !s.checkOrigin(w, r) {
 		return
 	}
 	var body struct {
@@ -379,10 +390,10 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 	raw, ok := proto.Commands[strings.ToLower(body.Command)]
 	if !ok {
 		writeJSON(w, 501, map[string]any{
-			"error":   fail(501, "COMMAND_NOT_CONFIGURED", fmt.Sprintf("This profile has no %q command. Add it to protocol.commands.", body.Command)).Message,
-			"code":    "COMMAND_NOT_CONFIGURED",
-			"known":   commandNames(proto.Commands),
-			"hint":    "protocol.commands maps a name to the bytes the machine expects, e.g. {\"tare\": \"T\\r\"}.",
+			"error": fail(501, "COMMAND_NOT_CONFIGURED", fmt.Sprintf("This profile has no %q command. Add it to protocol.commands.", body.Command)).Message,
+			"code":  "COMMAND_NOT_CONFIGURED",
+			"known": commandNames(proto.Commands),
+			"hint":  "protocol.commands maps a name to the bytes the machine expects, e.g. {\"tare\": \"T\\r\"}.",
 		})
 		return
 	}
@@ -426,7 +437,7 @@ func (s *Server) handleConfigRead(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleConfigWrite(w http.ResponseWriter, r *http.Request) {
-	if !s.requireWriteAuth(w, r) || !s.requireLoopback(w, r) || !s.checkOrigin(w, r) {
+	if !s.requireWriteAuth(w, r) || !s.requireLocalWrite(w, r) || !s.checkOrigin(w, r) {
 		return
 	}
 	var incoming Config
@@ -584,7 +595,7 @@ func (s *Server) handleTestWeight(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Grams int64 `json:"grams"`
+		Grams     int64    `json:"grams"`
 		Kilograms *float64 `json:"kilograms"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {

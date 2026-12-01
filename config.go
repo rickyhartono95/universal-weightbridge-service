@@ -31,18 +31,18 @@ const ConfigVersion = 1
 // Config is the whole file. Everything a machine can make different is here and nothing is
 // hard-coded, which is what "universal" has to mean: the same binary ships to every site.
 type Config struct {
-	Version     int            `json:"version"`
-	StationCode string         `json:"station_code"`
-	StationName string         `json:"station_name"`
-	Remarks     string         `json:"remarks"`
-	Listen      ListenConfig   `json:"listen"`
-	Source      SourceConfig   `json:"source"`
-	Protocol    Protocol       `json:"protocol"`
+	Version     int             `json:"version"`
+	StationCode string          `json:"station_code"`
+	StationName string          `json:"station_name"`
+	Remarks     string          `json:"remarks"`
+	Listen      ListenConfig    `json:"listen"`
+	Source      SourceConfig    `json:"source"`
+	Protocol    Protocol        `json:"protocol"`
 	Stability   StabilityConfig `json:"stability"`
-	Capture     CaptureConfig  `json:"capture"`
-	Security    SecurityConfig `json:"security"`
-	Watchdog    WatchdogConfig `json:"watchdog"`
-	Log         LogConfig      `json:"log"`
+	Capture     CaptureConfig   `json:"capture"`
+	Security    SecurityConfig  `json:"security"`
+	Watchdog    WatchdogConfig  `json:"watchdog"`
+	Log         LogConfig       `json:"log"`
 }
 
 // ListenConfig decides who can reach the agent at all.
@@ -62,17 +62,17 @@ type ListenConfig struct {
 
 // SourceConfig is where the bytes come from: a serial port, or the simulator.
 type SourceConfig struct {
-	Type   string        `json:"type"` // "serial" | "sim"
-	Serial SerialConfig  `json:"serial"`
+	Type   string          `json:"type"` // "serial" | "sim"
+	Serial SerialConfig    `json:"serial"`
 	Sim    SimulatorConfig `json:"sim"`
 }
 
 type SerialConfig struct {
-	Port         string `json:"port"` // COM3, /dev/ttyUSB0
-	BaudRate     int    `json:"baud_rate"`
-	DataBits     int    `json:"data_bits"`
-	Parity       string `json:"parity"`   // none | even | odd | mark | space
-	StopBits     string `json:"stop_bits"` // 1 | 1.5 | 2
+	Port     string `json:"port"` // COM3, /dev/ttyUSB0
+	BaudRate int    `json:"baud_rate"`
+	DataBits int    `json:"data_bits"`
+	Parity   string `json:"parity"`    // none | even | odd | mark | space
+	StopBits string `json:"stop_bits"` // 1 | 1.5 | 2
 	// ReadTimeoutMs is how long one read waits before returning nothing.
 	ReadTimeoutMs int `json:"read_timeout_ms"`
 	// ReconnectMs is the pause between attempts to reopen a port that went away.
@@ -115,11 +115,11 @@ type CaptureConfig struct {
 	TimeoutMs int `json:"timeout_ms"`
 	// LockSeconds returns the SAME capture for the same weight inside this window, so a double
 	// click, a retried request or two tabs cannot write two tickets for one truck.
-	LockSeconds int  `json:"lock_seconds"`
+	LockSeconds   int  `json:"lock_seconds"`
 	RequireStable bool `json:"require_stable"`
 	// AllowSimulated permits a capture while the simulator is the source. Off by default: a
 	// simulator that can post tickets is a load test that reaches the ledger.
-	AllowSimulated bool `json:"allow_simulated"`
+	AllowSimulated bool  `json:"allow_simulated"`
 	MaxWeightGrams int64 `json:"max_weight_grams"`
 }
 
@@ -191,7 +191,7 @@ func DefaultConfig() Config {
 		Stability: StabilityConfig{Mode: "hardware", WindowMs: 2000, ToleranceGrams: 500, MinFrames: 5, MinWeightGrams: 0, MaxWeightGrams: 200_000_000},
 		Capture:   CaptureConfig{TimeoutMs: 5000, LockSeconds: 3, RequireStable: true, AllowSimulated: false, MaxWeightGrams: 200_000_000},
 		Security:  SecurityConfig{SessionTTLSeconds: 3600},
-		Watchdog:  WatchdogConfig{Enabled: true, NoFrameSeconds: 45, CheckIntervalSeconds: 5, MaxReopens: 3, RestartExitCode: 2},
+		Watchdog:  WatchdogConfig{Enabled: true, NoFrameSeconds: 45, CheckIntervalSeconds: 5, MaxReopens: 3, RestartExitCode: exitWatchdogGaveUp},
 		Log:       LogConfig{Level: "info", RingFrames: 10000},
 	}
 }

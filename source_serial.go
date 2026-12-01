@@ -65,13 +65,22 @@ type SerialSource struct {
 	stats  *Stats
 	log    *slog.Logger
 	framer *Framer
+	// interChar comes from the protocol profile, not from a constant: how long a frame may stall
+	// before it is abandoned is a property of the machine that sends it.
+	interChar time.Duration
 
 	mu   sync.Mutex
 	port serial.Port
 }
 
 func NewSerialSource(cfg SerialConfig, proto *Protocol, stats *Stats, log *slog.Logger) *SerialSource {
-	return &SerialSource{cfg: cfg, stats: stats, log: log, framer: NewFramer(proto)}
+	return &SerialSource{
+		cfg:       cfg,
+		stats:     stats,
+		log:       log,
+		framer:    NewFramer(proto),
+		interChar: time.Duration(proto.Frame.InterCharTimeoutMs) * time.Millisecond,
+	}
 }
 
 func (s *SerialSource) Kind() string { return "serial" }
@@ -148,8 +157,10 @@ func (s *SerialSource) open() (serial.Port, error) {
 // counted.
 func (s *SerialSource) readLoop(ctx context.Context, port serial.Port, emit func([]byte)) {
 	buf := make([]byte, 512)
-	timeout := time.Duration(s.cfg.ReadTimeoutMs) * time.Millisecond
-	interChar := time.Duration(300) * time.Millisecond
+	interChar := s.interChar
+	if interChar <= 0 {
+		interChar = 250 * time.Millisecond
+	}
 	lastByteAt := time.Now()
 
 	for ctx.Err() == nil {
@@ -164,8 +175,9 @@ func (s *SerialSource) readLoop(ctx context.Context, port serial.Port, emit func
 		}
 		// A read that returned nothing is the machine's silence, not a failure: only a gap longer
 		// than the profile's inter-character timeout means a frame was cut in half.
-		if n == 0 && time.Since(lastByteAt) >= interChar && time.Since(lastByteAt) >= timeout {
+		if n == 0 && time.Since(lastByteAt) >= interChar {
 			s.framer.Reset()
+			lastByteAt = time.Now()
 		}
 	}
 }

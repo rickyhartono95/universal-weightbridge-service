@@ -162,6 +162,17 @@ Windows (umum di PC jembatan): lihat `deploy/windows-service.md` (nssm, restart 
    supervisor (systemd/nssm) menyalakan proses baru. Service manager adalah lapisan yang benar untuk
    proses yang macet, bukan sebuah goroutine di dalamnya.
 
+### Kode keluar (bagian dari kontrak dengan supervisor)
+
+| Kode | Arti | Tindakan |
+|---|---|---|
+| `0` | berhenti karena diminta (SIGTERM/SIGINT) | tidak perlu apa-apa |
+| `2` | garis tetap bisu setelah semua reopen (`watchdog.restart_exit_code`) | supervisor menyalakan proses bersih; kalau berulang, periksa kabel/port |
+| `3` | listener HTTP gagal bind — biasanya **salinan agent kedua** sudah memegang port itu | hentikan yang lain; satu stasiun hanya boleh punya satu agent |
+
+Membedakan ketiganya penting: `systemctl status` yang hanya says "failed" tidak memberi tahu apakah
+yang salah kabel, port, atau dua proses.
+
 ## Uji tanpa indikator
 
 ```bash

@@ -25,10 +25,10 @@ type Protocol struct {
 	ID          string `json:"id"`
 	Description string `json:"description,omitempty"`
 
-	Frame    FrameSpec    `json:"frame"`
-	Parse    ParseSpec    `json:"parse"`
-	Decimals int          `json:"decimals"`
-	Unit     string       `json:"unit"`
+	Frame    FrameSpec `json:"frame"`
+	Parse    ParseSpec `json:"parse"`
+	Decimals int       `json:"decimals"`
+	Unit     string    `json:"unit"`
 	// Multiplier scales what the machine reports into the unit above (e.g. 0.001 for grams→kg
 	// when the indicator counts in grams but the site talks in kilograms).
 	Multiplier float64      `json:"multiplier"`
@@ -73,8 +73,8 @@ type ParseSpec struct {
 	StableGroup     string `json:"stable_group,omitempty"`
 	StableTrueRegex string `json:"stable_true_regex,omitempty"`
 	// Motion is the same idea inverted, which is how most terminals say it.
-	MotionGroup     string `json:"motion_group,omitempty"`
-	MotionTrueRegex string `json:"motion_true_regex,omitempty"`
+	MotionGroup       string `json:"motion_group,omitempty"`
+	MotionTrueRegex   string `json:"motion_true_regex,omitempty"`
 	OverloadGroup     string `json:"overload_group,omitempty"`
 	OverloadTrueRegex string `json:"overload_true_regex,omitempty"`
 
@@ -109,14 +109,14 @@ type ChecksumSpec struct {
 // are the bytes a real machine would send. A test mode that skipped the parser would prove
 // nothing about the machine this profile is for.
 type SimSpec struct {
-	FrameTemplate  string `json:"frame_template"`
-	WeightWidth    int    `json:"weight_width"`
-	WeightPad      string `json:"weight_pad"`      // "0" or " "
-	TareWidth      int    `json:"tare_width"`
-	StableToken    string `json:"stable_token"`    // substituted for {stable}
-	MotionToken    string `json:"motion_token"`    // substituted for {motion}
-	PositiveToken  string `json:"positive_token"`  // substituted for {sign} when >= 0
-	NegativeToken  string `json:"negative_token"`
+	FrameTemplate string `json:"frame_template"`
+	WeightWidth   int    `json:"weight_width"`
+	WeightPad     string `json:"weight_pad"` // "0" or " "
+	TareWidth     int    `json:"tare_width"`
+	StableToken   string `json:"stable_token"`   // substituted for {stable}
+	MotionToken   string `json:"motion_token"`   // substituted for {motion}
+	PositiveToken string `json:"positive_token"` // substituted for {sign} when >= 0
+	NegativeToken string `json:"negative_token"`
 }
 
 // Reading is one parsed frame, in grams.
