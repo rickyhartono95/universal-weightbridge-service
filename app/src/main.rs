@@ -49,6 +49,40 @@ impl AdminTab {
     }
 }
 
+/// Kategori di dalam tab Settings. Satu kategori = satu kartu, supaya halaman
+/// pengaturan tidak menjadi daftar panjang yang harus digulir dari atas ke bawah.
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum SettingsTab {
+    Connection,
+    Indicator,
+    Network,
+    Stability,
+    Appearance,
+    Security,
+}
+
+impl SettingsTab {
+    const ALL: [Self; 6] = [
+        Self::Connection,
+        Self::Indicator,
+        Self::Network,
+        Self::Stability,
+        Self::Appearance,
+        Self::Security,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Connection => "Connection",
+            Self::Indicator => "Indicator",
+            Self::Network => "Network",
+            Self::Stability => "Stability",
+            Self::Appearance => "Appearance",
+            Self::Security => "Security",
+        }
+    }
+}
+
 struct App {
     engine: Engine,
     logger: Arc<Logger>,
@@ -56,6 +90,7 @@ struct App {
     config: Config,
     view: View,
     admin_tab: AdminTab,
+    settings_tab: SettingsTab,
     /// Unlocked for this session only; locking returns to the operator screen.
     admin_unlocked: bool,
     login_open: bool,
@@ -122,6 +157,7 @@ impl App {
             config,
             view: View::Operator,
             admin_tab: AdminTab::Settings,
+            settings_tab: SettingsTab::Connection,
             admin_unlocked: false,
             login_open: false,
             login_focus: false,
@@ -245,7 +281,7 @@ impl App {
             self.admin_unlocked = true;
             self.admin_tab = AdminTab::Settings;
             self.notice = Some((
-                "No admin password is set yet. Add one under Settings > Admin password.".into(),
+                "No admin password is set yet. Add one under Admin > Security.".into(),
                 false,
             ));
         }
@@ -710,12 +746,55 @@ impl App {
 
     fn ui_settings(&mut self, ui: &mut egui::Ui) {
         let p = self.palette();
+        let height = ui.available_height();
+        let content_width = (ui.available_width() - 184.0).max(320.0);
 
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(176.0, height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.add_space(6.0);
+                    for tab in SettingsTab::ALL {
+                        if theme::side_item(ui, &p, self.settings_tab == tab, tab.label()) {
+                            self.settings_tab = tab;
+                        }
+                        ui.add_space(2.0);
+                    }
+                },
+            );
+
             ui.add_space(4.0);
 
-            // ── serial port ────────────────────────────────────────────────
-            theme::card_full(ui, &p, |ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(content_width, height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add_space(4.0);
+                            match self.settings_tab {
+                                SettingsTab::Connection => self.settings_connection(ui),
+                                SettingsTab::Indicator => self.settings_indicator(ui),
+                                SettingsTab::Network => self.settings_network(ui),
+                                SettingsTab::Stability => self.settings_stability(ui),
+                                SettingsTab::Appearance => self.settings_appearance(ui),
+                                SettingsTab::Security => self.settings_security(ui),
+                            }
+                            ui.add_space(10.0);
+                        });
+                },
+            );
+        });
+    }
+
+    fn settings_connection(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
+
+        // ── serial port ────────────────────────────────────────────────
+        theme::card_full(ui, &p, |ui| {
                 theme::section(
                     ui,
                     &p,
@@ -787,12 +866,14 @@ impl App {
                     ui.add(egui::DragValue::new(&mut self.config.serial.read_timeout_ms).range(20..=5_000));
                     ui.end_row();
                 });
-            });
+        });
+    }
 
-            ui.add_space(12.0);
+    fn settings_indicator(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
 
-            // ── indicator data ─────────────────────────────────────────────
-            theme::card_full(ui, &p, |ui| {
+        // ── indicator data ─────────────────────────────────────────────
+        theme::card_full(ui, &p, |ui| {
                 theme::section(
                     ui,
                     &p,
@@ -863,12 +944,14 @@ impl App {
                     &p,
                     "A multiplier of 0.001 is used when the indicator sends grams but the app uses kilograms.",
                 );
-            });
+        });
+    }
 
-            ui.add_space(12.0);
+    fn settings_network(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
 
-            // ── network ────────────────────────────────────────────────────
-            theme::card_full(ui, &p, |ui| {
+        // ── network ────────────────────────────────────────────────────
+        theme::card_full(ui, &p, |ui| {
                 theme::section(
                     ui,
                     &p,
@@ -901,12 +984,14 @@ impl App {
                         });
                     }
                 });
-            });
+        });
+    }
 
-            ui.add_space(12.0);
+    fn settings_stability(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
 
-            // ── stability & watchdog ───────────────────────────────────────
-            theme::card_full(ui, &p, |ui| {
+        // ── stability & watchdog ───────────────────────────────────────
+        theme::card_full(ui, &p, |ui| {
                 theme::section(
                     ui,
                     &p,
@@ -930,12 +1015,14 @@ impl App {
                     ui.add(egui::DragValue::new(&mut self.config.watchdog.check_interval_ms).range(200..=60_000));
                     ui.end_row();
                 });
-            });
+        });
+    }
 
-            ui.add_space(12.0);
+    fn settings_appearance(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
 
-            // ── appearance & tray ──────────────────────────────────────────
-            theme::card_full(ui, &p, |ui| {
+        // ── appearance & tray ──────────────────────────────────────────
+        theme::card_full(ui, &p, |ui| {
                 theme::section(
                     ui,
                     &p,
@@ -972,12 +1059,14 @@ impl App {
                         "The tray icon is unavailable on this machine, so closing the window quits the program.",
                     );
                 }
-            });
+        });
+    }
 
-            ui.add_space(12.0);
+    fn settings_security(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
 
-            // ── admin password ─────────────────────────────────────────────
-            theme::card_full(ui, &p, |ui| {
+        // ── admin password ─────────────────────────────────────────────
+        theme::card_full(ui, &p, |ui| {
                 theme::section(
                     ui,
                     &p,
@@ -1010,9 +1099,6 @@ impl App {
                     );
                     ui.end_row();
                 });
-            });
-
-            ui.add_space(10.0);
         });
     }
 
@@ -1027,7 +1113,43 @@ impl App {
                     "Weight simulator",
                     Some("Produces a fake weighing cycle: zero, ramp up, hold, then back down."),
                 );
-                ui.checkbox(&mut self.config.simulator.enabled, "Simulator enabled");
+                ui.horizontal(|ui| {
+                    let mut on = self.config.simulator.enabled;
+                    if theme::switch(ui, &p, &mut on) {
+                        self.config.simulator.enabled = on;
+                        self.engine.send(Command::SetSimulator {
+                            enabled: on,
+                            target: Some(self.config.simulator.target),
+                        });
+                        // Simpan juga ke berkas supaya keadaan sakelar bertahan setelah
+                        // program ditutup — tanpa membuka ulang port serial.
+                        self.engine
+                            .send(Command::SaveConfigOnly(Box::new(self.config.clone())));
+                        self.notice = Some((
+                            if on {
+                                "Simulator on — the readings are simulated.".to_string()
+                            } else {
+                                "Simulator off — back to the serial port.".to_string()
+                            },
+                            true,
+                        ));
+                    }
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(if self.config.simulator.enabled {
+                            "ON"
+                        } else {
+                            "OFF"
+                        })
+                        .size(12.5)
+                        .strong()
+                        .color(if self.config.simulator.enabled {
+                            p.ok
+                        } else {
+                            p.dim
+                        }),
+                    );
+                });
 
                 ui.add_space(10.0);
                 egui::Grid::new("sim-grid").num_columns(4).spacing([16.0, 10.0]).show(ui, |ui| {
@@ -1064,24 +1186,13 @@ impl App {
 
                 ui.add_space(12.0);
                 ui.horizontal_wrapped(|ui| {
-                    if theme::primary_button(ui, &p, "Apply simulator") {
-                        self.engine.send(Command::SetSimulator {
-                            enabled: self.config.simulator.enabled,
-                            target: Some(self.config.simulator.target),
-                        });
+                    if theme::primary_button(ui, &p, "Apply parameters") {
+                        self.engine
+                            .send(Command::ApplyConfig(Box::new(self.config.clone())));
                         self.notice = Some((
-                            "Simulator updated. Use Save & apply on the Settings tab to persist it."
-                                .into(),
+                            "Simulator parameters applied and saved.".into(),
                             true,
                         ));
-                    }
-                    if theme::secondary_button(ui, &p, "Turn off simulator") {
-                        self.config.simulator.enabled = false;
-                        self.engine.send(Command::SetSimulator {
-                            enabled: false,
-                            target: None,
-                        });
-                        self.notice = Some(("Simulator turned off.".into(), true));
                     }
                 });
 
@@ -1209,7 +1320,7 @@ fn trim_for_display(text: &str, max: usize) -> String {
 fn connection_state(snapshot: &Snapshot, p: &Palette) -> (String, egui::Color32) {
     if !snapshot.parser_ok {
         ("FRAME ERROR".to_string(), p.err)
-    } else if snapshot.reading.source == "simulator" {
+    } else if snapshot.simulator_active {
         ("SIMULATOR".to_string(), p.warn)
     } else if snapshot.serial_open {
         ("ONLINE".to_string(), p.ok)

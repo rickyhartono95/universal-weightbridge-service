@@ -41,14 +41,18 @@ mod platform {
             let menu = Menu::new();
             let item_show = MenuItem::new("Show window", true, None);
             let item_hide = MenuItem::new("Hide to tray", true, None);
-            let item_restart = MenuItem::new("Restart port && server", true, None);
+            let item_restart = MenuItem::new("Restart Service", true, None);
             let sep1 = PredefinedMenuItem::separator();
+            let sep2 = PredefinedMenuItem::separator();
+            let item_exit = MenuItem::new("Exit", true, None);
 
             for item in [
                 &item_show as &dyn tray_icon::menu::IsMenuItem,
                 &item_hide,
                 &sep1,
                 &item_restart,
+                &sep2,
+                &item_exit,
             ] {
                 menu.append(item).map_err(|e| format!("tray menu: {e}"))?;
             }
@@ -69,6 +73,7 @@ mod platform {
                 item_show.id().clone(),
                 item_hide.id().clone(),
                 item_restart.id().clone(),
+                item_exit.id().clone(),
             );
             let ctx_menu = ctx.clone();
             let logger_menu = logger.clone();
@@ -80,8 +85,13 @@ mod platform {
                         sembunyikan(&ctx_menu, &logger_menu);
                     } else if event.id == ids.2 {
                         let _ = mesin.send(Command::Restart);
-                        logger_menu.info("port & server restarted from the tray");
+                        logger_menu.info("service restarted from the tray");
                         ctx_menu.request_repaint();
+                    } else if event.id == ids.3 {
+                        // Quit directly: the window may be hidden, so nothing would poll
+                        // a flag and the program could never be closed from the tray.
+                        logger_menu.info("exit requested from the tray");
+                        std::process::exit(0);
                     }
                 }
             });

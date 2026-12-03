@@ -58,11 +58,12 @@ Tanpa indikator terpasang? Buka tab **Simulator**, centang *Simulator aktif*, la
 | **Universal, bisa disetting untuk mesin apa pun** | Semua parameter serial (baud, data bit, parity, stop bit, flow control) + pemotong frame (CR / LF / CRLF / STX…ETX / tanpa pemisah) + **pola regex** untuk mengambil angka. Tidak ada kode khusus per merek; merek yang belum pernah dilihat pun bisa dipakai cukup dengan mengubah pola. |
 | **Ringan & reliable** | ±5 MB `.exe`, tanpa runtime. Satu koneksi serial yang dipakai ulang, log dipotong otomatis, berkas konfigurasi ditulis lewat berkas sementara (tidak rusak bila listrik mati). |
 | **Restart otomatis bila hang** | Tiga lapis: (a) pengawas di dalam pembaca serial membuka ulang port bila tidak ada frame sah selama N detik; (b) supervisor menghidupkan kembali thread yang mati sendiri; (c) opsi menjalankan ulang seluruh proses setelah N kegagalan membuka port (default mati). |
-| **Kata sandi konfigurasi opsional** | Default **tanpa kata sandi**. Bisa dipasang di tab Pengaturan. Setelah dipasang, penyuntingan pengaturan (GUI) dan endpoint tulis (`POST /api/config`, `POST /api/simulator`, `GET /api/config`) menolak tanpa kata sandi. Pembacaan berat tetap terbuka — itu memang gunanya. |
-| **Simulator** | Tab Simulator: target, langkah naik, interval, goncangan, lama tahan, jeda di nol. Menghasilkan siklus nol → naik → stabil → turun, sehingga aplikasi web bisa diuji untuk kasus "belum stabil" dan "stabil". Bisa dinyalakan/dimatikan juga lewat HTTP. Selama simulator aktif, **pembacaan port serial dihentikan** supaya angka tidak bergantian antara berat nyata dan berat buatan. |
+| **Kata sandi konfigurasi opsional** | Default **tanpa kata sandi**. Bisa dipasang di panel **Admin → Security**. Setelah dipasang, penyuntingan pengaturan (GUI) dan endpoint tulis (`POST /api/config`, `POST /api/simulator`, `GET /api/config`) menolak tanpa kata sandi. Pembacaan berat tetap terbuka — itu memang gunanya. |
+| **Simulator** | Panel **Admin → Simulator**: sakelar ON/OFF langsung berlaku (tanpa tombol simpan), lalu target, langkah naik, interval, goncangan, lama tahan, jeda di nol. Menghasilkan siklus nol → naik → stabil → turun, sehingga aplikasi web bisa diuji untuk kasus "belum stabil" dan "stabil". Bisa dinyalakan/dimatikan juga lewat HTTP. Selama simulator aktif, **pembacaan port serial dihentikan** supaya angka tidak bergantian antara berat nyata dan berat buatan. |
 | **Port lokal bisa diatur, akses LAN default mati** | Port default **17777**. Checkbox *Izinkan akses dari LAN* default **tidak dicentang** → server hanya mendengarkan di `127.0.0.1`. Dicentang → `0.0.0.0` dan bisa diakses dari komputer lain di jaringan. |
-| **Sembunyi ke system tray** | Tombol X **menyembunyikan jendela, bukan mematikan program** — pembacaan timbangan berjalan terus. Ikon tray: klik ganda = tampilkan jendela; klik kanan = Tampilkan / Sembunyikan / Buka ulang port & server / Keluar. Bisa juga mulai tanpa jendela (langsung ke tray). |
-| **Tampilan bisa dipilih** | Tema **Gelap** (default) dan **Terang**, bisa diganti dari tombol di kanan atas atau tab Pengaturan. Ukuran huruf dan jarak dibuat agar angka berat terbaca dari jauh. |
+| **Sembunyi ke system tray** | Tombol X **menyembunyikan jendela, bukan mematikan program** — pembacaan timbangan berjalan terus. Ikon tray: klik ganda = tampilkan jendela; klik kanan = *Show window* / *Hide to tray* / *Restart Service* / **Exit**. Bisa juga mulai tanpa jendela (langsung ke tray). |
+| **Layar operator minimal, panel admin terpisah** | Saat dijalankan hanya ada angka berat, status koneksi (ONLINE / OFFLINE / SIMULATOR), tombol **Restart service**, **Exit application**, dan tombol **Admin** di balik kata sandi. Panel admin berisi kategori **Connection, Indicator, Network, Stability, Appearance, Security**, plus tab **Simulator** dan **Log**. |
+| **Tampilan bisa dipilih** | Tema **Gelap** (default) dan **Terang**, bisa diganti dari **Admin → Appearance**. Ukuran huruf dan jarak dibuat agar angka berat terbaca dari jauh. |
 
 ---
 
@@ -73,11 +74,11 @@ Ini perilaku yang disengaja, dan sering membingungkan pada awalnya:
 - **Tombol X** menyembunyikan jendela ke tray. Program tetap membaca timbangan dan tetap
   melayani HTTP. Ikon kecil di tray adalah tanda bahwa ia masih hidup.
 - **Klik ganda ikon tray** → jendela muncul kembali.
-- **Klik kanan ikon tray** → menu: *Tampilkan jendela*, *Sembunyikan ke tray*,
-  *Buka ulang port & server*, **Keluar**.
-- **Keluar** di menu tray menghentikan program. Tombol **Keluar** di tab Status melakukan hal
-  yang sama, jadi tidak wajib lewat ikon tray. Kalau Anda memilih *Mulai tanpa jendela*, ikon
-  tray tetap satu-satunya cara membuka pengaturan.
+- **Klik kanan ikon tray** → menu: *Show window*, *Hide to tray*,
+  *Restart Service*, **Exit**.
+- **Exit** di menu tray menghentikan program, sama seperti tombol **Exit application** di
+  layar operator. Kalau Anda memilih *Mulai tanpa jendela*, ikon tray tetap jalan masuk ke
+  panel admin.
 - Menu tray **langsung bertindak** (tidak menunggu jendela menggambar ulang). Ini penting:
   jendela yang tersembunyi tidak memanggil pembaruan antarmuka sama sekali, jadi perintah
   yang menunggu di sana tidak akan pernah dijalankan.
@@ -88,13 +89,13 @@ Ini perilaku yang disengaja, dan sering membingungkan pada awalnya:
   tidak dijalankan — jendela program yang sudah berjalan dimunculkan lalu keluar sendiri.
   Hanya satu salinan yang boleh hidup, supaya tidak ada dua program yang berebut port 17777
   dan menulis berkas konfigurasi yang sama.
-- Ingin X benar-benar menutup program? Matikan centang
-  *Menutup jendela menyembunyikan ke tray* di tab Pengaturan → Tampilan & system tray.
+- Tombol X **selalu** menyembunyikan jendela; tidak ada pengaturan untuk mengubahnya. Untuk
+  benar-benar berhenti, pakai **Exit application** di layar operator atau **Exit** di menu tray.
 
 Fitur tray hanya dibangun untuk Windows (di sistem lain ia akan menyeret GTK/glib yang
 tidak berhubungan dengan program ini). Kalau ikon tray tidak muncul (Windows tanpa shell
 Explorer, atau kebijakan sistem yang memblokir ikon tray), program **tidak** ikut gagal: ia berjalan seperti biasa dan
-menampilkan catatan di tab Status bahwa tray tidak tersedia — dengan konsekuensi menutup
+menampilkan catatan di layar operator bahwa tray tidak tersedia — dengan konsekuensi menutup
 jendela akan mematikan jembatan.
 
 ---

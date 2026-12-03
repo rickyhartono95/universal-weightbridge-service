@@ -135,7 +135,7 @@ impl Engine {
                             }
                             logger.info(format!(
                                 "simulator {} (target {:.3})",
-                                if enabled { "dinyalakan" } else { "dimatikan" },
+                                if enabled { "started" } else { "stopped" },
                                 cfg.simulator.target
                             ));
                             if enabled {
@@ -381,11 +381,16 @@ fn restart_simulator(
     if let Some(handle) = children.sim.take() {
         let _ = handle.join();
     }
+    shared.set_simulator(cfg.simulator.enabled);
     if cfg.simulator.enabled {
         let stop = Arc::new(AtomicBool::new(false));
         let handle = simulator::spawn(shared.clone(), logger.clone(), cfg.simulator.clone(), stop.clone());
         children.sim_stop = Some(stop);
         children.sim = Some(handle);
+    } else {
+        // Bacaan terakhir berasal dari simulator; jangan biarkan angka palsu itu
+        // terus tampil seolah-olah datang dari timbangan.
+        shared.clear_reading();
     }
 }
 

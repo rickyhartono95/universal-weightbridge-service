@@ -289,6 +289,59 @@ pub fn secondary_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> bool {
     .clicked()
 }
 
+/// Tombol kategori di panel samping: satu baris penuh, disorot saat aktif.
+pub fn side_item(ui: &mut egui::Ui, p: &Palette, active: bool, text: &str) -> bool {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 34.0), egui::Sense::click());
+
+    if active {
+        ui.painter()
+            .rect_filled(rect, Rounding::same(8.0), p.accent_soft);
+        ui.painter().rect_stroke(
+            rect,
+            Rounding::same(8.0),
+            Stroke::new(1.0, p.accent.gamma_multiply(0.45)),
+        );
+    } else if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, Rounding::same(8.0), p.card_alt);
+    }
+
+    ui.painter().text(
+        rect.left_center() + egui::vec2(12.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(14.0),
+        if active { p.text } else { p.dim },
+    );
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.clicked()
+}
+
+/// Sakelar on/off. `true` pada frame saat nilainya berubah.
+pub fn switch(ui: &mut egui::Ui, p: &Palette, on: &mut bool) -> bool {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(46.0, 26.0), egui::Sense::click());
+    if response.clicked() {
+        *on = !*on;
+    }
+
+    let track = if *on { p.accent } else { p.border };
+    ui.painter().rect_filled(rect, Rounding::same(999.0), track);
+
+    let t = if *on { 1.0 } else { 0.0 };
+    let cx = rect.left() + 13.0 + (rect.width() - 26.0) * t;
+    ui.painter()
+        .circle_filled(egui::pos2(cx, rect.center().y), 9.5, Color32::WHITE);
+
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.clicked()
+}
+
 /// Judul bagian di dalam kartu.
 pub fn section(ui: &mut egui::Ui, p: &Palette, title: &str, hint: Option<&str>) {
     ui.label(egui::RichText::new(title).size(16.0).strong().color(p.text));

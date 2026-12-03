@@ -41,6 +41,7 @@ impl Default for Reading {
 pub struct Snapshot {
     pub reading: Reading,
     pub serial_open: bool,
+    pub simulator_active: bool,
     pub port: String,
     pub frames: u64,
     pub restarts: u64,
@@ -55,6 +56,7 @@ pub struct Snapshot {
 struct Inner {
     reading: Reading,
     serial_open: bool,
+    simulator_active: bool,
     port: String,
     frames: u64,
     restarts: u64,
@@ -77,6 +79,7 @@ impl Shared {
             inner: Mutex::new(Inner {
                 reading: Reading::default(),
                 serial_open: false,
+                simulator_active: false,
                 port: String::new(),
                 frames: 0,
                 restarts: 0,
@@ -130,6 +133,17 @@ impl Shared {
         self.lock().parser_ok = ok;
     }
 
+    /// Simulator aktif atau tidak. Disimpan terpisah dari `reading.source` supaya
+    /// status tidak tetap "SIMULATOR" hanya karena bacaan terakhir berasal dari sana.
+    pub fn set_simulator(&self, active: bool) {
+        self.lock().simulator_active = active;
+    }
+
+    /// Buang bacaan terakhir, mis. saat sumber data berganti.
+    pub fn clear_reading(&self) {
+        self.lock().reading = Reading::default();
+    }
+
     pub fn set_error(&self, message: impl Into<String>) {
         let mut inner = self.lock();
         inner.last_error = Some(message.into());
@@ -156,6 +170,7 @@ impl Shared {
         Snapshot {
             reading: inner.reading.clone(),
             serial_open: inner.serial_open,
+            simulator_active: inner.simulator_active,
             port: inner.port.clone(),
             frames: inner.frames,
             restarts: inner.restarts,
@@ -250,6 +265,21 @@ mod tests {
         assert_eq!(snap.port, "COM3");
         shared.set_error("kabel lepas");
         assert!(!shared.snapshot().serial_open);
+    }
+
+    #[test]
+    fn simulator_state_does_not_depend_on_the_last_reading() {
+        let shared = Shared::new();
+        shared.publish(12.0, "kg", true, "x", "simulator");
+        shared.set_simulator(true);
+        assert!(shared.snapshot().simulator_active);
+
+        shared.set_simulator(false);
+        shared.clear_reading();
+        let snap = shared.snapshot();
+        assert!(!snap.simulator_active);
+        assert_eq!(snap.reading.source, "none");
+        assert_eq!(snap.reading.weight, 0.0);
     }
 
     #[test]
