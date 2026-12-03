@@ -300,7 +300,7 @@ pub fn side_item(ui: &mut egui::Ui, p: &Palette, active: bool, text: &str) -> bo
         ui.painter().rect_stroke(
             rect,
             Rounding::same(8.0),
-            Stroke::new(1.0, p.accent.gamma_multiply(0.45)),
+            Stroke::new(1.0_f32, p.accent.gamma_multiply(0.45_f32)),
         );
     } else if response.hovered() {
         ui.painter()
