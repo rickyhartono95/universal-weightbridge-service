@@ -1,5 +1,6 @@
 target/
-dist/
+dist/*
+!dist/WeightbridgeBridge.exe
 *.log
 weightbridge.config.json
 *.tmp
