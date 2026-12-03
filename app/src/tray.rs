@@ -39,41 +39,36 @@ mod platform {
             logger: Arc<Logger>,
         ) -> Result<Self, String> {
             let menu = Menu::new();
-            let item_show = MenuItem::new("Tampilkan jendela", true, None);
-            let item_hide = MenuItem::new("Sembunyikan ke tray", true, None);
-            let item_restart = MenuItem::new("Buka ulang port && server", true, None);
-            let item_quit = MenuItem::new("Keluar", true, None);
+            let item_show = MenuItem::new("Show window", true, None);
+            let item_hide = MenuItem::new("Hide to tray", true, None);
+            let item_restart = MenuItem::new("Restart port && server", true, None);
             let sep1 = PredefinedMenuItem::separator();
-            let sep2 = PredefinedMenuItem::separator();
 
             for item in [
                 &item_show as &dyn tray_icon::menu::IsMenuItem,
                 &item_hide,
                 &sep1,
                 &item_restart,
-                &sep2,
-                &item_quit,
             ] {
-                menu.append(item).map_err(|e| format!("menu tray: {e}"))?;
+                menu.append(item).map_err(|e| format!("tray menu: {e}"))?;
             }
 
             let (rgba, width, height) = super::icon_rgba(32);
             let icon = tray_icon::Icon::from_rgba(rgba, width, height)
-                .map_err(|e| format!("ikon tray: {e}"))?;
+                .map_err(|e| format!("tray icon: {e}"))?;
 
             let tray = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
-                .with_tooltip("Weightbridge Bridge — jembatan timbangan")
+                .with_tooltip("Weightbridge Bridge — serial to HTTP")
                 .with_icon(icon)
                 .build()
-                .map_err(|e| format!("tray tidak bisa dibuat: {e}"))?;
+                .map_err(|e| format!("tray could not be created: {e}"))?;
 
-            // Menu klik-kanan: dieksekusi di thread ini.
+            // Right-click menu: executed on this thread.
             let ids = (
                 item_show.id().clone(),
                 item_hide.id().clone(),
                 item_restart.id().clone(),
-                item_quit.id().clone(),
             );
             let ctx_menu = ctx.clone();
             let logger_menu = logger.clone();
@@ -85,14 +80,8 @@ mod platform {
                         sembunyikan(&ctx_menu, &logger_menu);
                     } else if event.id == ids.2 {
                         let _ = mesin.send(Command::Restart);
-                        logger_menu.info("buka ulang port & server dari tray");
+                        logger_menu.info("port & server restarted from the tray");
                         ctx_menu.request_repaint();
-                    } else if event.id == ids.3 {
-                        logger_menu.info("keluar atas permintaan dari tray");
-                        // Keluar harus selalu berhasil, bahkan bila loop antarmuka sedang
-                        // tidak berjalan (jendela tersembunyi). Konfigurasi sudah tersimpan
-                        // setiap kali diubah, jadi tidak ada data yang hilang.
-                        std::process::exit(0);
                     }
                 }
             });
@@ -115,14 +104,14 @@ mod platform {
     pub(super) fn tampilkan(ctx: &egui::Context, logger: &Logger) {
         match win32::show() {
             Ok(()) => ctx.request_repaint(),
-            Err(err) => logger.error(format!("jendela tidak bisa ditampilkan: {err}")),
+            Err(err) => logger.error(format!("window could not be shown: {err}")),
         }
     }
 
     pub(super) fn sembunyikan(ctx: &egui::Context, logger: &Logger) {
         match win32::hide() {
             Ok(()) => ctx.request_repaint(),
-            Err(err) => logger.error(format!("jendela tidak bisa disembunyikan: {err}")),
+            Err(err) => logger.error(format!("window could not be hidden: {err}")),
         }
     }
 }
@@ -145,7 +134,7 @@ mod platform {
             _mesin: Sender<Command>,
             _logger: Arc<Logger>,
         ) -> Result<Self, String> {
-            Err("system tray hanya tersedia di Windows".into())
+            Err("the system tray is only available on Windows".into())
         }
     }
 }

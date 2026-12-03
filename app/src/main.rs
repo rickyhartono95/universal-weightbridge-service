@@ -1,19 +1,22 @@
-// Tanpa jendela konsol hitam di Windows saat dijalankan dengan klik dua kali.
+// No console window on Windows when launched by double-click.
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-//! GUI jembatan weightbridge.
+//! Weightbridge bridge GUI.
 //!
-//! Jendela ini hanya **menampilkan** dan **mengubah pengaturan**; seluruh pekerjaan
-//! (membaca serial, melayani HTTP, simulator) dijalankan mesin di `weighbridge-core`.
-//! Karena itu menutup jendela tidak mematikan timbangan — ia hanya menyembunyikan diri ke
-//! system tray, dan ikon di tray menjadi penanda bahwa jembatan masih hidup.
+//! The window only **shows** readings and lets an administrator edit settings; the
+//! work (serial reading, HTTP server, simulator) runs in the engine in
+//! `weighbridge-core`.
+//!
+//! The operator screen is deliberately small: current weight, connection state,
+//! restart, exit, and a guarded door to the admin panel. Closing the window hides
+//! it to the system tray — the bridge keeps running. The only way out is the
+//! Exit button.
 
 mod theme;
 mod tray;
 mod win32;
 
 use eframe::egui;
-use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use theme::Palette;
@@ -24,20 +27,24 @@ use weighbridge_core::serial_worker;
 use weighbridge_core::{Command, Config, Engine, Logger, Snapshot};
 
 #[derive(PartialEq, Eq, Clone, Copy)]
-enum Tab {
-    Status,
-    Pengaturan,
+enum View {
+    Operator,
+    Admin,
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum AdminTab {
+    Settings,
     Simulator,
     Log,
 }
 
-impl Tab {
+impl AdminTab {
     fn label(self) -> &'static str {
         match self {
-            Tab::Status => "Status",
-            Tab::Pengaturan => "Pengaturan",
-            Tab::Simulator => "Simulator",
-            Tab::Log => "Log",
+            AdminTab::Settings => "Settings",
+            AdminTab::Simulator => "Simulator",
+            AdminTab::Log => "Log",
         }
     }
 }
@@ -47,10 +54,13 @@ struct App {
     logger: Arc<Logger>,
     snapshot: Snapshot,
     config: Config,
-    tab: Tab,
-    dark: bool,
-    // Kata sandi: hanya untuk membuka kunci penyuntingan pada sesi ini.
-    unlocked: bool,
+    view: View,
+    admin_tab: AdminTab,
+    /// Unlocked for this session only; locking returns to the operator screen.
+    admin_unlocked: bool,
+    login_open: bool,
+    login_focus: bool,
+    login_error: Option<String>,
     password_input: String,
     new_password: String,
     password_repeat: String,
@@ -60,24 +70,22 @@ struct App {
     tray: Option<Tray>,
     tray_note: Option<String>,
     first_frame: bool,
-    /// Sedang benar-benar ditutup (bukan disembunyikan) — mencegah permintaan tutup berulang.
+    /// Actually closing (not hiding) — prevents repeated close requests.
     closing: bool,
-    /// Dialog konfirmasi sebelum keluar; keluar mematikan jembatan, jadi tidak boleh sekali klik.
-    confirm_quit: bool,
-    /// Riwayat bacaan untuk grafik kecil di tab Status (30 detik terakhir, 5 sampel/detik).
-    history: VecDeque<f32>,
-    last_history_push: Instant,
+    dark: bool,
 }
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        // Satu program saja yang boleh berjalan. Klik dua kali pada .exe saat program sudah
-        // hidup akan memunculkan jendelanya, bukan menjalankan salinan kedua yang berebut
-        // port dan berkas konfigurasi yang sama.
+        // Only one program may run. Double-clicking the .exe while it is alive brings
+        // the existing window forward instead of starting a second copy that fights
+        // over the same port and config file.
         if !win32::acquire_single_instance() {
             match win32::show_existing() {
                 Ok(()) => {}
-                Err(err) => eprintln!("program sudah berjalan, tetapi jendelanya tidak bisa ditampilkan: {err}"),
+                Err(err) => {
+                    eprintln!("program is already running, but its window could not be shown: {err}")
+                }
             }
             std::process::exit(0);
         }
@@ -97,12 +105,11 @@ impl App {
         let (tray, tray_note) = match Tray::spawn(cc.egui_ctx.clone(), engine.sender(), logger.clone()) {
             Ok(tray) => (Some(tray), None),
             Err(err) => {
-                logger.warn(format!("system tray tidak tersedia: {err}"));
+                logger.warn(format!("system tray unavailable: {err}"));
                 (
                     None,
                     Some(format!(
-                        "Ikon tray tidak bisa dibuat ({err}). Program tetap berjalan; \
-                         menutup jendela akan mematikan jembatan."
+                        "The tray icon could not be created ({err}). Closing the window will quit the bridge."
                     )),
                 )
             }
@@ -113,9 +120,12 @@ impl App {
             engine,
             logger,
             config,
-            tab: Tab::Status,
-            dark,
-            unlocked: false,
+            view: View::Operator,
+            admin_tab: AdminTab::Settings,
+            admin_unlocked: false,
+            login_open: false,
+            login_focus: false,
+            login_error: None,
             password_input: String::new(),
             new_password: String::new(),
             password_repeat: String::new(),
@@ -126,9 +136,7 @@ impl App {
             tray_note,
             first_frame: true,
             closing: false,
-            confirm_quit: false,
-            history: VecDeque::with_capacity(160),
-            last_history_push: Instant::now(),
+            dark,
         }
     }
 
@@ -140,45 +148,41 @@ impl App {
         }
     }
 
-    fn locked(&self) -> bool {
-        self.config.security.has_password() && !self.unlocked
-    }
-
     fn reload_ports(&mut self) {
         self.ports = serial_worker::available_ports();
         self.ports_refreshed = Instant::now();
     }
 
     fn apply(&mut self) {
-        // Pola yang tidak sah ditolak di sini, bukan setelah diterapkan: kalau lolos,
-        // pembaca serial akan berhenti dan pengguna hanya melihat "tidak ada data".
+        // Invalid patterns are rejected here, not after applying: otherwise the serial
+        // reader stops and the operator only sees "no data".
         if let Err(err) = FrameParser::new(&self.config.parser) {
-            self.notice = Some((format!("Pola frame ditolak: {err}"), false));
+            self.notice = Some((format!("Frame pattern rejected: {err}"), false));
             return;
         }
         let config = self.config.clone().normalized();
         self.config = config.clone();
         self.engine.send(Command::ApplyConfig(Box::new(config)));
         self.notice = Some((
-            "Konfigurasi diterapkan dan disimpan; port serial dibuka ulang.".into(),
+            "Settings applied and saved; the serial port was reopened.".into(),
             true,
         ));
     }
 
-    /// Pengaturan tampilan disimpan tanpa menyentuh port serial: mengubah tema tidak boleh
-    /// membuat pembacaan timbangan terputus sesaat.
+    /// Appearance settings are saved without touching the serial port: changing the
+    /// theme must not interrupt a weighing.
     fn save_ui_settings(&mut self, ctx: &egui::Context) {
         let config = self.config.clone().normalized();
         self.config = config.clone();
         self.engine.send(Command::SaveConfigOnly(Box::new(config)));
         theme::apply(ctx, self.dark);
-        self.notice = Some(("Pengaturan tampilan disimpan.".into(), true));
+        self.notice = Some(("Appearance saved.".into(), true));
     }
 
     fn hide_to_tray(&mut self) -> bool {
         if self.tray.is_none() {
             self.notice = Some((
-                "Ikon tray tidak tersedia, jendela tidak bisa disembunyikan.".into(),
+                "The tray icon is unavailable, so the window cannot be hidden.".into(),
                 false,
             ));
             return false;
@@ -186,17 +190,17 @@ impl App {
         match win32::hide() {
             Ok(()) => true,
             Err(err) => {
-                // Jangan pernah menyembunyikan jendela bila tidak ada jalan untuk
-                // memunculkannya lagi — itu yang membuat program tampak "hilang".
-                self.notice = Some((format!("Jendela tidak bisa disembunyikan: {err}"), false));
+                // Never hide the window when there is no way to bring it back — that is
+                // what makes a program look like it vanished.
+                self.notice = Some((format!("The window could not be hidden: {err}"), false));
                 false
             }
         }
     }
 
-    /// Keluar dari dalam jendela (alternatif menu tray).
+    /// Quit from the Exit button.
     fn quit(&mut self) -> ! {
-        self.logger.info("keluar atas permintaan pengguna");
+        self.logger.info("exit requested by the user");
         self.engine.stop();
         std::process::exit(0);
     }
@@ -213,16 +217,67 @@ impl App {
             return;
         }
 
-        // Menutup jendela = pindah ke tray, tetapi hanya bila penyembunyiannya berhasil.
-        if self.config.ui.minimize_to_tray && self.tray.is_some() {
-            // Batalkan penutupan LEBIH DULU: kalau urutannya dibalik, aplikasi bisa telanjur
-            // berhenti saat jendela sudah tersembunyi.
+        // Closing the window always hides it to the tray. Without a tray there is no
+        // way back, so in that case the close goes through.
+        if self.tray.is_some() {
+            // Cancel the close FIRST: the other order can stop the program while the
+            // window is already hidden.
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             if !self.hide_to_tray() {
-                // Penyembunyian gagal: sungguh tutup, jangan tinggalkan jendela "hilang".
                 self.closing = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+        } else {
+            self.closing = true;
+        }
+    }
+
+    /// The admin panel is guarded by the admin password. On a fresh install (no
+    /// password yet) it opens with a warning, so the password can be set there.
+    fn request_admin(&mut self) {
+        if self.config.security.has_password() {
+            self.login_open = true;
+            self.login_focus = true;
+            self.login_error = None;
+            self.password_input.clear();
+        } else {
+            self.view = View::Admin;
+            self.admin_unlocked = true;
+            self.admin_tab = AdminTab::Settings;
+            self.notice = Some((
+                "No admin password is set yet. Add one under Settings > Admin password.".into(),
+                false,
+            ));
+        }
+    }
+
+    fn lock_admin(&mut self) {
+        self.view = View::Operator;
+        self.admin_unlocked = false;
+        self.admin_tab = AdminTab::Settings;
+        self.new_password.clear();
+        self.password_repeat.clear();
+        self.notice = None;
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.view != View::Admin {
+            return;
+        }
+        let mut picked = None;
+        ctx.input_mut(|i| {
+            for (key, tab) in [
+                (egui::Key::Num1, AdminTab::Settings),
+                (egui::Key::Num2, AdminTab::Simulator),
+                (egui::Key::Num3, AdminTab::Log),
+            ] {
+                if i.consume_key(egui::Modifiers::CTRL, key) {
+                    picked = Some(tab);
+                }
+            }
+        });
+        if let Some(tab) = picked {
+            self.admin_tab = tab;
         }
     }
 }
@@ -237,220 +292,218 @@ impl eframe::App for App {
             self.reload_ports();
         }
 
-        // Riwayat untuk grafik: 5 sampel per detik, cukup untuk 30 detik terakhir.
-        if self.last_history_push.elapsed() >= Duration::from_millis(200) {
-            self.last_history_push = Instant::now();
-            self.history.push_back(self.snapshot.reading.weight as f32);
-            while self.history.len() > 150 {
-                self.history.pop_front();
-            }
-        }
-
-        // Jendela ikut hidup walau tidak disentuh, supaya angka bergerak sendiri.
+        // Keep the window alive so the number moves on its own.
         ctx.request_repaint_after(Duration::from_millis(200));
 
-        self.ui_header(ctx);
-        self.ui_tabs(ctx);
-        self.ui_status_bar(ctx);
-        if self.tab == Tab::Status {
-            self.ui_status_actions(ctx);
-        }
-        if self.tab == Tab::Pengaturan && !self.locked() {
-            self.ui_settings_bar(ctx);
+        match self.view {
+            View::Operator => self.ui_operator(ctx),
+            View::Admin => self.ui_admin(ctx),
         }
 
-        let latar = self.palette().bg;
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(latar).inner_margin(egui::Margin {
-                left: 16.0,
-                right: 16.0,
-                top: 10.0,
-                bottom: 8.0,
-            }))
-            .show(ctx, |ui| match self.tab {
-            Tab::Status => self.ui_status(ui),
-            Tab::Pengaturan => self.ui_pengaturan(ui),
-            Tab::Simulator => self.ui_simulator(ui),
-            Tab::Log => self.ui_log(ui),
-        });
-
-        if self.confirm_quit {
-            self.ui_confirm_quit(ctx);
+        if self.login_open {
+            self.ui_login(ctx);
         }
     }
 }
 
 impl App {
-    /// Pintasan papan tunjuk: Ctrl+1..4 pindah tab, Ctrl+Q minta keluar (tetap dikonfirmasi).
-    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let mut picked = None;
-        ctx.input_mut(|i| {
-            for (key, tab) in [
-                (egui::Key::Num1, Tab::Status),
-                (egui::Key::Num2, Tab::Pengaturan),
-                (egui::Key::Num3, Tab::Simulator),
-                (egui::Key::Num4, Tab::Log),
-            ] {
-                if i.consume_key(egui::Modifiers::CTRL, key) {
-                    picked = Some(tab);
-                }
-            }
-            if i.consume_key(egui::Modifiers::CTRL, egui::Key::Q) {
-                self.confirm_quit = true;
-            }
-        });
-        if let Some(tab) = picked {
-            self.tab = tab;
-        }
-    }
+    // ── operator screen ────────────────────────────────────────────────────
 
-    fn ui_confirm_quit(&mut self, ctx: &egui::Context) {
-        let p = self.palette();
-        let mut quit = false;
-        let mut cancel = false;
-        let shown = egui::Window::new("Keluar dari Weightbridge Bridge?")
-            .collapsible(false)
-            .resizable(false)
-            .default_width(420.0)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.label(
-                    egui::RichText::new(
-                        "Jembatan timbangan akan berhenti, dan aplikasi web tidak bisa membaca berat lagi.",
-                    )
-                    .size(14.0)
-                    .color(p.text),
-                );
-                ui.add_space(6.0);
-                theme::hint(ui, &p, "Kalau hanya ingin menutup jendela, pakai Sembunyikan ke tray.");
-                ui.add_space(14.0);
-                ui.horizontal(|ui| {
-                    if theme::secondary_button(ui, &p, "Batal") {
-                        cancel = true;
-                    }
-                    if theme::danger_button(ui, &p, "Keluar sekarang") {
-                        quit = true;
-                    }
-                });
-            });
-
-        if shown.is_none() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            cancel = true;
-        }
-        if quit {
-            self.confirm_quit = false;
-            self.quit();
-        }
-        if cancel {
-            self.confirm_quit = false;
-        }
-    }
-
-    /// Bilah bawah yang selalu ada: keadaan, port, alamat HTTP, versi, dan tombol keluar.
-    fn ui_status_bar(&mut self, ctx: &egui::Context) {
+    fn ui_operator(&mut self, ctx: &egui::Context) {
         let p = self.palette();
         let snapshot = self.snapshot.clone();
 
-        egui::TopBottomPanel::bottom("status-bar")
+        egui::TopBottomPanel::top("op-header")
             .frame(
                 egui::Frame::none()
-                    .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(20.0, 8.0)),
+                    .fill(p.bg)
+                    .inner_margin(egui::Margin::symmetric(24.0, 16.0)),
             )
             .show(ctx, |ui| {
-                ui.separator();
                 ui.horizontal(|ui| {
-                    let port = if snapshot.port.is_empty() {
-                        "port —".to_string()
-                    } else {
-                        snapshot.port.clone()
-                    };
-                    let http = if snapshot.http_addr.is_empty() {
-                        "HTTP —".to_string()
-                    } else {
-                        format!("HTTP {}", snapshot.http_addr)
-                    };
-                    theme::hint(ui, &p, &format!("{port}  ·  {http}"));
+                    ui.label(
+                        egui::RichText::new("WEIGHBRIDGE BRIDGE")
+                            .size(12.5)
+                            .strong()
+                            .color(p.dim)
+                            .extra_letter_spacing(1.2),
+                    );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (text, color) = connection_state(&snapshot, &p);
+                        theme::status_pill(ui, &text, color);
+                        ui.add_space(6.0);
                         if ui
                             .add(
                                 egui::Button::new(
-                                    egui::RichText::new("Keluar").size(12.5).color(p.dim),
+                                    egui::RichText::new("Admin").size(13.0).color(p.dim),
                                 )
                                 .frame(false),
                             )
-                            .on_hover_text("Hentikan jembatan dan tutup program (Ctrl+Q)")
+                            .on_hover_text("Open the admin panel")
                             .clicked()
                         {
-                            self.confirm_quit = true;
+                            self.request_admin();
                         }
-                        theme::hint(
-                            ui,
-                            &p,
-                            &format!(
-                                "v{}  ·  aktif {}",
-                                weighbridge_core::VERSION,
-                                format_duration(snapshot.uptime_s)
-                            ),
-                        );
                     });
+                });
+            });
+
+        egui::TopBottomPanel::bottom("op-actions")
+            .frame(
+                egui::Frame::none()
+                    .fill(p.bg)
+                    .inner_margin(egui::Margin::symmetric(24.0, 20.0)),
+            )
+            .show(ctx, |ui| {
+                // Both actions centred as one group, measured from the same font the
+                // buttons use so the pair sits on the window's centre line.
+                let label_w = |text: &str| {
+                    ui.painter()
+                        .layout_no_wrap(
+                            text.to_owned(),
+                            egui::FontId::proportional(15.0),
+                            egui::Color32::WHITE,
+                        )
+                        .size()
+                        .x
+                        + 28.0
+                };
+                let total = label_w("Restart service") + 8.0 + label_w("Exit application");
+                ui.horizontal(|ui| {
+                    ui.add_space(((ui.available_width() - total) * 0.5).max(0.0));
+                    if theme::secondary_button(ui, &p, "Restart service") {
+                        self.engine.send(Command::Restart);
+                        self.notice = Some(("Restart requested.".into(), true));
+                    }
+                    ui.add_space(8.0);
+                    if theme::danger_button(ui, &p, "Exit application") {
+                        self.quit();
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.vertical_centered(|ui| {
+                    if let Some((msg, ok)) = &self.notice {
+                        let color = if *ok { p.ok } else { p.err };
+                        let text = trim_for_display(msg, 64);
+                        ui.label(egui::RichText::new(&text).size(12.5).color(color))
+                            .on_hover_text(msg);
+                    } else if self.tray.is_some() {
+                        theme::hint(ui, &p, "Closing the window keeps it running in the tray.");
+                    }
+                });
+            });
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(p.bg))
+            .show(ctx, |ui| {
+                let has_reading = !snapshot.reading.raw.is_empty();
+                let color = if !has_reading {
+                    p.dim
+                } else if snapshot.reading.stable {
+                    p.ok
+                } else {
+                    p.warn
+                };
+                let unit = if snapshot.reading.unit.is_empty() {
+                    "kg"
+                } else {
+                    snapshot.reading.unit.as_str()
+                };
+
+                // Centre the block without hard-coding a window height.
+                ui.add_space(((ui.available_height() - 230.0) * 0.5).max(8.0));
+
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new("CURRENT WEIGHT")
+                            .size(12.0)
+                            .strong()
+                            .color(p.dim)
+                            .extra_letter_spacing(1.6),
+                    );
+                    ui.add_space(12.0);
+
+                    // Drawn with the painter so the digit block and the unit are centred
+                    // as one group, at exactly the right width.
+                    let number = format!("{:.3}", snapshot.reading.weight);
+                    let number_galley = ui.painter().layout_no_wrap(
+                        number,
+                        egui::FontId::monospace(112.0),
+                        color,
+                    );
+                    let unit_galley = ui.painter().layout_no_wrap(
+                        unit.to_string(),
+                        egui::FontId::proportional(26.0),
+                        p.dim,
+                    );
+                    let gap = 12.0;
+                    let width = number_galley.size().x + gap + unit_galley.size().x;
+                    let height = number_galley.size().y;
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(width, height),
+                        egui::Sense::hover(),
+                    );
+                    let painter = ui.painter();
+                    painter.galley(rect.left_top(), number_galley, color);
+                    painter.galley(
+                        egui::pos2(
+                            rect.right() - unit_galley.size().x,
+                            rect.bottom() - unit_galley.size().y - 18.0,
+                        ),
+                        unit_galley,
+                        p.dim,
+                    );
+
+                    ui.add_space(10.0);
+
+                    if has_reading {
+                        let (label, tint) = if snapshot.reading.stable {
+                            ("STABLE", p.ok)
+                        } else {
+                            ("UNSTABLE", p.warn)
+                        };
+                        theme::badge(ui, label, tint, tint.gamma_multiply(0.16));
+                    } else {
+                        theme::badge(ui, "NO READING", p.dim, p.dim.gamma_multiply(0.14));
+                    }
+
+                    ui.add_space(8.0);
+                    let detail = if has_reading {
+                        match snapshot.last_frame_age_ms {
+                            Some(age) => format!("updated {}", format_age(age)),
+                            None => "waiting for data".to_string(),
+                        }
+                    } else if snapshot.serial_open {
+                        "connected, waiting for the indicator".to_string()
+                    } else {
+                        "no data from the indicator".to_string()
+                    };
+                    theme::hint(ui, &p, &detail);
                 });
             });
     }
 
-    /// Aksi simpan selalu terlihat di tab Pengaturan, tanpa perlu menggulir ke bawah.
-    fn ui_settings_bar(&mut self, ctx: &egui::Context) {
+    // ── admin screen ──────────────────────────────────────────────────────
+
+    fn ui_admin(&mut self, ctx: &egui::Context) {
         let p = self.palette();
-        egui::TopBottomPanel::bottom("settings-actions")
+        let snapshot = self.snapshot.clone();
+
+        egui::TopBottomPanel::top("admin-header")
             .frame(
                 egui::Frame::none()
                     .fill(p.panel)
                     .inner_margin(egui::Margin::symmetric(20.0, 12.0)),
             )
             .show(ctx, |ui| {
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if theme::primary_button(ui, &p, "Simpan & Terapkan") {
-                        self.commit_pengaturan();
-                    }
-                    if theme::secondary_button(ui, &p, "Batalkan perubahan") {
-                        if let Ok(cfg) = self.engine.config().lock().map(|c| c.clone()) {
-                            self.config = cfg;
-                            self.notice = Some(("Perubahan dibatalkan.".into(), true));
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        theme::hint(ui, &p, "Mengubah port serial akan membuka ulang port.");
-                    });
-                });
-            });
-    }
-}
-
-impl App {
-    fn ui_header(&mut self, ctx: &egui::Context) {
-        let p = self.palette();
-        let snapshot = self.snapshot.clone();
-
-        egui::TopBottomPanel::top("header")
-            .frame(
-                egui::Frame::none()
-                    .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(20.0, 14.0)),
-            )
-            .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(
-                            egui::RichText::new("Weightbridge Bridge")
-                                .size(19.0)
-                                .strong()
-                                .color(p.text),
-                        );
+                        ui.label(egui::RichText::new("Admin").size(18.0).strong().color(p.text));
                         ui.label(
                             egui::RichText::new(format!(
-                                "v{} · jembatan timbangan serial ke HTTP",
+                                "v{} · serial to HTTP bridge",
                                 weighbridge_core::VERSION
                             ))
                             .size(12.0)
@@ -459,53 +512,17 @@ impl App {
                     });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Keadaan timbangan: yang paling sering dilihat orang di lapangan.
-                        let (teks, warna) = connection_state(&snapshot, &p);
-                        theme::status_pill(ui, &teks, warna);
-                        ui.add_space(10.0);
-
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new(if self.dark { "Tema: Gelap" } else { "Tema: Terang" })
-                                        .size(13.0)
-                                        .color(p.text),
-                                )
-                                .fill(p.card_alt)
-                                .stroke(egui::Stroke::new(1.0_f32, p.border))
-                                .rounding(egui::Rounding::same(8.0)),
-                            )
-                            .on_hover_text("Ganti antara tema gelap dan terang")
-                            .clicked()
-                        {
-                            self.dark = !self.dark;
-                            self.config.ui.theme = if self.dark { "gelap".into() } else { "terang".into() };
-                            self.save_ui_settings(ctx);
+                        if theme::secondary_button(ui, &p, "Lock & back") {
+                            self.lock_admin();
                         }
-
-                        if self.tray.is_some()
-                            && ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new("Sembunyikan ke tray").size(13.0).color(p.text),
-                                    )
-                                    .fill(p.card_alt)
-                                    .stroke(egui::Stroke::new(1.0_f32, p.border))
-                                    .rounding(egui::Rounding::same(8.0)),
-                                )
-                                .on_hover_text("Jendela disembunyikan; pembacaan timbangan tetap berjalan")
-                                .clicked()
-                        {
-                            self.hide_to_tray();
-                        }
+                        ui.add_space(8.0);
+                        let (text, color) = connection_state(&snapshot, &p);
+                        theme::status_pill(ui, &text, color);
                     });
                 });
             });
-    }
 
-    fn ui_tabs(&mut self, ctx: &egui::Context) {
-        let p = self.palette();
-        egui::TopBottomPanel::top("tabs")
+        egui::TopBottomPanel::top("admin-tabs")
             .frame(
                 egui::Frame::none()
                     .fill(p.panel)
@@ -513,333 +530,203 @@ impl App {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    for tab in [Tab::Status, Tab::Pengaturan, Tab::Simulator, Tab::Log] {
-                        if theme::tab(ui, &p, self.tab == tab, tab.label()) {
-                            self.tab = tab;
+                    for tab in [AdminTab::Settings, AdminTab::Simulator, AdminTab::Log] {
+                        if theme::tab(ui, &p, self.admin_tab == tab, tab.label()) {
+                            self.admin_tab = tab;
                         }
                     }
                 });
                 ui.add_space(6.0);
             });
+
+        if self.admin_tab == AdminTab::Settings {
+            self.ui_settings_bar(ctx);
+        }
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(p.bg).inner_margin(egui::Margin {
+                left: 16.0,
+                right: 16.0,
+                top: 10.0,
+                bottom: 8.0,
+            }))
+            .show(ctx, |ui| match self.admin_tab {
+                AdminTab::Settings => self.ui_settings(ui),
+                AdminTab::Simulator => self.ui_simulator(ui),
+                AdminTab::Log => self.ui_log(ui),
+            });
     }
 
-    fn ui_status(&mut self, ui: &mut egui::Ui) {
+    fn ui_login(&mut self, ctx: &egui::Context) {
         let p = self.palette();
-        let snapshot = self.snapshot.clone();
 
-        let port_teks = if snapshot.port.is_empty() {
-            "—".to_string()
-        } else {
-            snapshot.port.clone()
-        };
-        let http_teks = if snapshot.http_addr.is_empty() {
-            "—".to_string()
-        } else {
-            format!("http://{}", snapshot.http_addr)
-        };
+        // Dim and block the operator screen while the password is asked for.
+        egui::Area::new(egui::Id::new("login-scrim"))
+            .order(egui::Order::Middle)
+            .fixed_pos(egui::Pos2::ZERO)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(
+                    ctx.screen_rect().size(),
+                    egui::Sense::click_and_drag(),
+                );
+                ui.painter()
+                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
+            });
 
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.add_space(4.0);
+        let mut submit = false;
+        let mut cancel = false;
+        let shown = egui::Window::new("Admin access")
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(380.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Enter the admin password to change settings, run the simulator, or read the log.",
+                    )
+                    .size(13.5)
+                    .color(p.text),
+                );
+                ui.add_space(10.0);
 
-            // ── kartu bacaan ────────────────────────────────────────────────
-            theme::card_full(ui, &p, |ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut self.password_input)
+                        .password(true)
+                        .hint_text("Admin password")
+                        .desired_width(f32::INFINITY),
+                );
+                if self.login_focus && !field.has_focus() {
+                    field.request_focus();
+                    self.login_focus = false;
+                }
+                if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    submit = true;
+                }
+
+                if let Some(err) = &self.login_error {
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(err).size(12.5).color(p.err));
+                }
+
+                ui.add_space(14.0);
                 ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        theme::label(ui, &p, "berat terbaca");
-                        ui.horizontal(|ui| {
-                            let color = if snapshot.reading.stable { p.ok } else { p.warn };
-                            ui.label(
-                                egui::RichText::new(format!("{:>9.3}", snapshot.reading.weight))
-                                    .monospace()
-                                    .size(60.0)
-                                    .extra_letter_spacing(-1.5)
-                                    .strong()
-                                    .color(color),
-                            );
-                            ui.add_space(2.0);
-                            ui.label(egui::RichText::new(&snapshot.reading.unit).size(22.0).color(p.dim));
-                        });
-                        ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            let (teks, warna) = if snapshot.reading.stable {
-                                ("STABIL", p.ok)
-                            } else {
-                                ("BELUM STABIL", p.warn)
-                            };
-                            theme::pill(ui, teks, warna, warna.gamma_multiply(0.18));
-                            ui.add_space(6.0);
-                            // Satu baris dipakai bergantian: umur bacaan, atau pesan hasil aksi
-                            // supaya kartu tidak bertambah tinggi.
-                            if let Some((msg, ok)) = &self.notice {
-                                let color = if *ok { p.ok } else { p.err };
-                                let teks = trim_for_display(msg, 72);
-                                ui.label(egui::RichText::new(&teks).size(12.5).color(color))
-                                    .on_hover_text(msg);
-                            } else {
-                                theme::hint(
-                                    ui,
-                                    &p,
-                                    &match snapshot.last_frame_age_ms {
-                                        Some(age) => format!("bacaan {} lalu", format_age(age)),
-                                        None => "belum ada bacaan".to_string(),
-                                    },
-                                );
-                            }
-                        });
-                    });
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
-                        ui.vertical(|ui| {
-                            theme::label(ui, &p, "frame mentah");
-                            ui.add_space(4.0);
-                            egui::Frame::none()
-                                .fill(p.card_alt)
-                                .stroke(egui::Stroke::new(1.0_f32, p.border))
-                                .rounding(egui::Rounding::same(8.0))
-                                .inner_margin(egui::Margin::symmetric(12.0, 9.0))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        egui::RichText::new(if snapshot.reading.raw.is_empty() {
-                                            "(belum ada)".to_string()
-                                        } else {
-                                            snapshot.reading.raw.clone()
-                                        })
-                                        .monospace()
-                                        .size(13.0)
-                                        .color(p.dim),
-                                    );
-                                });
-                        });
-                    });
+                    if theme::secondary_button(ui, &p, "Cancel") {
+                        cancel = true;
+                    }
+                    if theme::primary_button(ui, &p, "Unlock") {
+                        submit = true;
+                    }
                 });
             });
 
-            ui.add_space(12.0);
-
-            // ── grid informasi ─────────────────────────────────────────────
-            let sumber = match snapshot.reading.source.as_str() {
-                "" | "none" => "—".to_string(),
-                other => other.to_string(),
-            };
-            egui::Grid::new("status-info")
-                .num_columns(3)
-                .spacing([10.0, 8.0])
-                .show(ui, |ui| {
-                    theme::kv(ui, &p, "port serial", &port_teks, None);
-                    theme::kv(ui, &p, "sumber", &sumber, None);
-                    theme::kv(ui, &p, "alamat http", &http_teks, None);
-                    ui.end_row();
-
-                    theme::kv(
-                        ui,
-                        &p,
-                        "akses",
-                        if snapshot.lan_enabled { "lokal + LAN" } else { "lokal saja" },
-                        None,
-                    );
-                    theme::kv(ui, &p, "frame diterima", &snapshot.frames.to_string(), None);
-                    theme::kv(
-                        ui,
-                        &p,
-                        "buka ulang otomatis",
-                        &snapshot.restarts.to_string(),
-                        if snapshot.restarts > 0 { Some(p.warn) } else { None },
-                    );
-                    ui.end_row();
-
-                    theme::kv(
-                        ui,
-                        &p,
-                        "kata sandi",
-                        if self.config.security.has_password() { "terpasang" } else { "tidak ada" },
-                        None,
-                    );
-                    theme::kv(
-                        ui,
-                        &p,
-                        "pola frame",
-                        if snapshot.parser_ok { "sah" } else { "tidak sah" },
-                        if snapshot.parser_ok { None } else { Some(p.err) },
-                    );
-                    theme::kv(ui, &p, "berjalan", &format_duration(snapshot.uptime_s), None);
-                    ui.end_row();
-                });
-
-            // ── riwayat bacaan ─────────────────────────────────────────────
-            ui.add_space(12.0);
-            theme::card_full(ui, &p, |ui| {
-                ui.horizontal(|ui| {
-                    theme::label(ui, &p, "riwayat berat · 30 detik terakhir");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        theme::hint(
-                            ui,
-                            &p,
-                            &format!("{:.3} {}", snapshot.reading.weight, snapshot.reading.unit),
-                        );
-                    });
-                });
-                ui.add_space(6.0);
-                self.ui_sparkline(ui, &p);
-            });
-
-            if let Some(err) = &snapshot.last_error {
-                ui.add_space(12.0);
-                egui::Frame::none()
-                    .fill(p.err.gamma_multiply(0.12))
-                    .stroke(egui::Stroke::new(1.0_f32, p.err.gamma_multiply(0.5)))
-                    .rounding(egui::Rounding::same(10.0))
-                    .inner_margin(egui::Margin::symmetric(14.0, 11.0))
-                    .show(ui, |ui| {
-                        ui.label(egui::RichText::new(err).size(13.5).color(p.err));
-                    });
+        if shown.is_none() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if submit {
+            if self.config.security.verify(&self.password_input) {
+                self.login_open = false;
+                self.login_focus = false;
+                self.login_error = None;
+                self.password_input.clear();
+                self.view = View::Admin;
+                self.admin_unlocked = true;
+                self.admin_tab = AdminTab::Settings;
+            } else {
+                self.login_error = Some("Wrong password.".into());
+                self.login_focus = true;
+                self.password_input.clear();
             }
-
-            ui.add_space(8.0);
-        });
+        }
+        if cancel {
+            self.login_open = false;
+            self.login_focus = false;
+            self.login_error = None;
+            self.password_input.clear();
+        }
     }
 
-    /// Tindakan pemeliharaan tab Status: selalu terlihat di bawah, tidak ikut tergulir,
-    /// dan sekaligus menjadi tempat pesan hasil aksi.
-    fn ui_status_actions(&mut self, ctx: &egui::Context) {
+    /// Save, discard and reload stay visible while the long settings form scrolls.
+    fn ui_settings_bar(&mut self, ctx: &egui::Context) {
         let p = self.palette();
-        egui::TopBottomPanel::bottom("status-actions")
+        egui::TopBottomPanel::bottom("settings-actions")
             .frame(
                 egui::Frame::none()
                     .fill(p.panel)
                     .inner_margin(egui::Margin::symmetric(20.0, 10.0)),
             )
             .show(ctx, |ui| {
+                if let Some((msg, ok)) = &self.notice {
+                    let color = if *ok { p.ok } else { p.err };
+                    let text = trim_for_display(msg, 120);
+                    ui.label(egui::RichText::new(&text).size(12.5).color(color))
+                        .on_hover_text(msg);
+                    ui.add_space(6.0);
+                }
                 ui.horizontal(|ui| {
-                    if theme::secondary_button(ui, &p, "Buka ulang port & server") {
-                        self.engine.send(Command::Restart);
-                        self.notice = Some(("Permintaan buka ulang dikirim.".into(), true));
+                    if theme::primary_button(ui, &p, "Save & apply") {
+                        self.commit_settings();
                     }
-                    if theme::secondary_button(ui, &p, "Uji endpoint /api/weight") {
-                        let addr = self.snapshot.http_addr.clone();
-                        self.notice = Some(match http_probe(&addr, "/api/weight") {
-                            Ok(body) => (
-                                format!("Jawaban server: {}", trim_for_display(&body, 260)),
-                                true,
-                            ),
-                            Err(err) => (format!("Uji gagal: {err}"), false),
-                        });
+                    if theme::secondary_button(ui, &p, "Discard changes") {
+                        if let Ok(cfg) = self.engine.config().lock().map(|c| c.clone()) {
+                            self.config = cfg;
+                            self.notice = Some(("Changes discarded.".into(), true));
+                        }
                     }
-                    if theme::secondary_button(ui, &p, "Muat ulang dari berkas") {
+                    if theme::secondary_button(ui, &p, "Reload from file") {
                         let path = self.engine.config_path().clone();
                         match Config::load(&path) {
                             Ok(cfg) => {
                                 self.config = cfg;
-                                self.notice = Some((
-                                    "Konfigurasi dibaca ulang dari berkas.".into(),
-                                    true,
-                                ));
+                                self.notice =
+                                    Some(("Configuration reloaded from disk.".into(), true));
                             }
                             Err(err) => self.notice = Some((err, false)),
                         }
                     }
-                    if self.tray.is_some() && theme::secondary_button(ui, &p, "Sembunyikan ke tray") {
-                        self.hide_to_tray();
-                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        theme::hint(ui, &p, "Changing the serial port reopens it.");
+                    });
                 });
             });
     }
 
-    /// Grafik garis kecil di tab Status: memperlihatkan apakah angka bergerak atau diam.
-    fn ui_sparkline(&self, ui: &mut egui::Ui, p: &Palette) {
-        let (rect, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), 52.0),
-            egui::Sense::hover(),
-        );
-        let painter = ui.painter_at(rect);
-
-        painter.line_segment(
-            [rect.left_bottom(), rect.right_bottom()],
-            egui::Stroke::new(1.0_f32, p.border),
-        );
-
-        if self.history.len() < 2 {
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "menunggu bacaan…",
-                egui::FontId::proportional(13.0),
-                p.dim,
-            );
-            return;
+    /// Save the settings form, including a new admin password when one was typed.
+    fn commit_settings(&mut self) {
+        if !self.new_password.is_empty() || !self.password_repeat.is_empty() {
+            if self.new_password != self.password_repeat {
+                self.notice = Some(("The new passwords do not match.".into(), false));
+                return;
+            }
+            let new = self.new_password.clone();
+            self.config.security.set_password(&new);
+            self.new_password.clear();
+            self.password_repeat.clear();
+            self.admin_unlocked = true; // whoever sets it stays inside
         }
-
-        let min = self.history.iter().copied().fold(f32::INFINITY, f32::min);
-        let max = self.history.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        // Skala minimum 1 unit supaya garis yang hampir datar tidak terlihat seperti derau.
-        let flat = (max - min).abs() < 0.0005;
-        let span = (max - min).max(1.0);
-        let n = self.history.len();
-
-        let points: Vec<egui::Pos2> = self
-            .history
-            .iter()
-            .enumerate()
-            .map(|(i, value)| {
-                let x = rect.left() + rect.width() * (i as f32 / (n - 1) as f32);
-                // Bacaan yang betul-betul diam digambar di tengah, bukan menempel di sumbu.
-                let y = if flat {
-                    rect.center().y
-                } else {
-                    rect.bottom() - 6.0 - ((value - min) / span) * (rect.height() - 12.0)
-                };
-                egui::pos2(x, y)
-            })
-            .collect();
-
-        // Saat bacaan diam, isian di bawah garis hanya akan jadi blok warna besar —
-        // cukup garisnya saja, ditambah keterangan.
-        if !flat {
-            let mut area = points.clone();
-            area.push(egui::pos2(rect.right(), rect.bottom()));
-            area.push(egui::pos2(rect.left(), rect.bottom()));
-            painter.add(egui::Shape::convex_polygon(area, p.accent_soft, egui::Stroke::NONE));
-        }
-        painter.add(egui::Shape::line(points.clone(), egui::Stroke::new(2.0_f32, p.accent)));
-
-        if let Some(last) = points.last() {
-            painter.circle_filled(*last, 4.0, p.accent);
-        }
-
-        if flat {
-            painter.text(
-                egui::pos2(rect.left() + 4.0, rect.top()),
-                egui::Align2::LEFT_TOP,
-                "tidak ada perubahan",
-                egui::FontId::proportional(11.0),
-                p.dim,
-            );
-        }
+        self.apply();
     }
 
-    fn ui_pengaturan(&mut self, ui: &mut egui::Ui) {
+    fn ui_settings(&mut self, ui: &mut egui::Ui) {
         let p = self.palette();
 
-        if self.locked() {
-            self.ui_unlock(ui);
-            return;
-        }
-
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.add_space(8.0);
+            ui.add_space(4.0);
 
-            // ── port serial ────────────────────────────────────────────────
+            // ── serial port ────────────────────────────────────────────────
             theme::card_full(ui, &p, |ui| {
                 theme::section(
                     ui,
                     &p,
-                    "Port serial",
-                    Some("Sesuaikan dengan kabel dan indikator timbangan Anda."),
+                    "Serial port",
+                    Some("Match the cable and the indicator on the scale."),
                 );
                 ui.horizontal(|ui| {
                     ui.label("Port");
                     egui::ComboBox::from_id_salt("port-serial")
                         .selected_text(if self.config.serial.port.is_empty() {
-                            "(belum dipilih)".to_string()
+                            "(not selected)".to_string()
                         } else {
                             self.config.serial.port.clone()
                         })
@@ -848,21 +735,21 @@ impl App {
                                 ui.selectable_value(&mut self.config.serial.port, port.clone(), port);
                             }
                         });
-                    if theme::secondary_button(ui, &p, "Pindai ulang") {
+                    if theme::secondary_button(ui, &p, "Rescan") {
                         self.reload_ports();
                     }
                 });
                 ui.add(
                     egui::TextEdit::singleline(&mut self.config.serial.port)
-                        .hint_text("atau ketik langsung: COM3")
+                        .hint_text("or type it directly: COM3")
                         .desired_width(240.0),
                 );
 
                 ui.add_space(10.0);
                 egui::Grid::new("serial-grid").num_columns(4).spacing([16.0, 10.0]).show(ui, |ui| {
-                    ui.label("Baud");
+                    ui.label("Baud rate");
                     ui.add(egui::DragValue::new(&mut self.config.serial.baud_rate).range(300..=921_600));
-                    ui.label("Data bit");
+                    ui.label("Data bits");
                     egui::ComboBox::from_id_salt("data-bits")
                         .selected_text(self.config.serial.data_bits.to_string())
                         .show_ui(ui, |ui| {
@@ -880,7 +767,7 @@ impl App {
                         });
                     ui.end_row();
 
-                    ui.label("Stop bit");
+                    ui.label("Stop bits");
                     egui::ComboBox::from_id_salt("stop-bits")
                         .selected_text(self.config.serial.stop_bits.to_string())
                         .show_ui(ui, |ui| {
@@ -896,7 +783,7 @@ impl App {
                                 ui.selectable_value(&mut self.config.serial.flow_control, value.to_string(), value);
                             }
                         });
-                    ui.label("Batas baca (ms)");
+                    ui.label("Read timeout (ms)");
                     ui.add(egui::DragValue::new(&mut self.config.serial.read_timeout_ms).range(20..=5_000));
                     ui.end_row();
                 });
@@ -904,31 +791,31 @@ impl App {
 
             ui.add_space(12.0);
 
-            // ── bentuk data ────────────────────────────────────────────────
+            // ── indicator data ─────────────────────────────────────────────
             theme::card_full(ui, &p, |ui| {
                 theme::section(
                     ui,
                     &p,
-                    "Bentuk data dari indikator",
-                    Some("Yang diatur hanya pola pengambilan angka — berlaku untuk merek apa pun."),
+                    "Indicator data",
+                    Some("Only number extraction is configured here — it works with any brand."),
                 );
-                ui.label("Pemotong frame");
+                ui.label("Frame delimiter");
                 egui::ComboBox::from_id_salt("framing")
                     .selected_text(self.config.framing.mode.clone())
                     .show_ui(ui, |ui| {
                         for (value, text) in [
-                            ("cr", "CR — paling umum"),
+                            ("cr", "CR — most common"),
                             ("lf", "LF"),
                             ("crlf", "CR + LF"),
                             ("stx", "STX…ETX"),
-                            ("any", "tanpa pemisah (potongan bacaan)"),
+                            ("any", "No delimiter (chunked reads)"),
                         ] {
                             ui.selectable_value(&mut self.config.framing.mode, value.to_string(), text);
                         }
                     });
 
                 ui.add_space(10.0);
-                theme::label(ui, &p, "pola regex — wajib punya grup (?P<weight>…)");
+                theme::label(ui, &p, "regex pattern — must contain a (?P<weight>…) group");
                 ui.add(
                     egui::TextEdit::multiline(&mut self.config.parser.pattern)
                         .desired_rows(2)
@@ -936,7 +823,7 @@ impl App {
                         .font(egui::TextStyle::Monospace),
                 );
                 ui.horizontal_wrapped(|ui| {
-                    theme::hint(ui, &p, "Contoh:");
+                    theme::hint(ui, &p, "Examples:");
                     for (name, pattern) in PRESETS {
                         if ui.small_button(*name).clicked() {
                             self.config.parser.pattern = (*pattern).to_string();
@@ -946,9 +833,9 @@ impl App {
 
                 ui.add_space(10.0);
                 egui::Grid::new("parser-grid").num_columns(4).spacing([16.0, 10.0]).show(ui, |ui| {
-                    ui.label("Satuan");
+                    ui.label("Unit");
                     ui.add(egui::TextEdit::singleline(&mut self.config.parser.unit).desired_width(70.0));
-                    ui.label("Faktor");
+                    ui.label("Multiplier");
                     ui.add(
                         egui::DragValue::new(&mut self.config.parser.multiplier)
                             .speed(0.001)
@@ -956,7 +843,7 @@ impl App {
                     );
                     ui.end_row();
 
-                    ui.label("Pemisah desimal");
+                    ui.label("Decimal separator");
                     egui::ComboBox::from_id_salt("decimal-sep")
                         .selected_text(self.config.parser.decimal_separator.clone())
                         .show_ui(ui, |ui| {
@@ -964,7 +851,7 @@ impl App {
                                 ui.selectable_value(&mut self.config.parser.decimal_separator, value.to_string(), value);
                             }
                         });
-                    theme::hint(ui, &p, "token stabil / tidak stabil");
+                    theme::hint(ui, &p, "stable / unstable token");
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut self.config.parser.stable_token).desired_width(56.0));
                         ui.add(egui::TextEdit::singleline(&mut self.config.parser.unstable_token).desired_width(56.0));
@@ -974,54 +861,72 @@ impl App {
                 theme::hint(
                     ui,
                     &p,
-                    "Faktor 0,001 dipakai bila indikator mengirim gram tetapi aplikasi memakai kilogram.",
+                    "A multiplier of 0.001 is used when the indicator sends grams but the app uses kilograms.",
                 );
             });
 
             ui.add_space(12.0);
 
-            // ── jaringan ───────────────────────────────────────────────────
+            // ── network ────────────────────────────────────────────────────
             theme::card_full(ui, &p, |ui| {
-                theme::section(ui, &p, "Jaringan", Some("Default-nya hanya bisa diakses dari komputer ini."));
+                theme::section(
+                    ui,
+                    &p,
+                    "Network",
+                    Some("By default the endpoint is reachable only from this computer."),
+                );
                 ui.checkbox(
                     &mut self.config.http.lan_enabled,
-                    "Izinkan akses dari LAN (bukan hanya komputer ini)",
+                    "Allow access from the LAN (not just this computer)",
                 );
                 ui.add_space(8.0);
                 egui::Grid::new("http-grid").num_columns(4).spacing([16.0, 10.0]).show(ui, |ui| {
-                    ui.label("Port HTTP");
+                    ui.label("HTTP port");
                     ui.add(egui::DragValue::new(&mut self.config.http.port).range(1..=65_535));
                     ui.label("CORS origin");
                     ui.add(egui::TextEdit::singleline(&mut self.config.http.cors_origin).desired_width(140.0));
                     ui.end_row();
                 });
-                theme::hint(ui, &p, &format!("Akan dilayani di {}", self.config.http.bind_addr()));
+                ui.horizontal(|ui| {
+                    theme::hint(ui, &p, &format!("Will be served at {}", self.config.http.bind_addr()));
+                    ui.add_space(8.0);
+                    if ui.small_button("Test /api/weight").clicked() {
+                        let addr = self.snapshot.http_addr.clone();
+                        self.notice = Some(match http_probe(&addr, "/api/weight") {
+                            Ok(body) => (
+                                format!("Server replied: {}", trim_for_display(&body, 180)),
+                                true,
+                            ),
+                            Err(err) => (format!("Test failed: {err}"), false),
+                        });
+                    }
+                });
             });
 
             ui.add_space(12.0);
 
-            // ── kestabilan & pengawasan ────────────────────────────────────
+            // ── stability & watchdog ───────────────────────────────────────
             theme::card_full(ui, &p, |ui| {
                 theme::section(
                     ui,
                     &p,
-                    "Kestabilan & pengawasan",
-                    Some("Kapan angka dianggap stabil, dan kapan port dibuka ulang sendiri."),
+                    "Stability & watchdog",
+                    Some("When a number counts as stable, and when the port reopens on its own."),
                 );
                 egui::Grid::new("watch-grid").num_columns(4).spacing([16.0, 10.0]).show(ui, |ui| {
-                    ui.label("Toleransi");
+                    ui.label("Tolerance");
                     ui.add(
                         egui::DragValue::new(&mut self.config.stability.tolerance)
                             .speed(0.005)
                             .range(0.0..=100.0),
                     );
-                    ui.label("Tahan stabil (ms)");
+                    ui.label("Hold stable (ms)");
                     ui.add(egui::DragValue::new(&mut self.config.stability.hold_ms).range(0..=60_000));
                     ui.end_row();
 
-                    ui.label("Buka ulang bila diam (detik)");
+                    ui.label("Reopen when silent (s)");
                     ui.add(egui::DragValue::new(&mut self.config.watchdog.no_frame_restart_s).range(2..=3_600));
-                    ui.label("Periksa tiap (ms)");
+                    ui.label("Check every (ms)");
                     ui.add(egui::DragValue::new(&mut self.config.watchdog.check_interval_ms).range(200..=60_000));
                     ui.end_row();
                 });
@@ -1029,70 +934,75 @@ impl App {
 
             ui.add_space(12.0);
 
-            // ── tampilan & tray ────────────────────────────────────────────
+            // ── appearance & tray ──────────────────────────────────────────
             theme::card_full(ui, &p, |ui| {
                 theme::section(
                     ui,
                     &p,
-                    "Tampilan & system tray",
-                    Some("Berlaku tanpa membuka ulang port serial."),
+                    "Appearance & tray",
+                    Some("Applies without reopening the serial port."),
                 );
-                ui.label("Tema");
+                ui.label("Theme");
                 egui::ComboBox::from_id_salt("theme")
-                    .selected_text(if self.dark { "Gelap" } else { "Terang" })
+                    .selected_text(if self.dark { "Dark" } else { "Light" })
                     .show_ui(ui, |ui| {
-                        for (value, text) in [("gelap", "Gelap"), ("terang", "Terang")] {
-                            if ui.selectable_value(&mut self.config.ui.theme, value.to_string(), text).clicked() {
+                        for (value, text) in [("gelap", "Dark"), ("terang", "Light")] {
+                            if ui
+                                .selectable_value(&mut self.config.ui.theme, value.to_string(), text)
+                                .clicked()
+                            {
                                 self.dark = value == "gelap";
+                                self.save_ui_settings(ui.ctx());
                             }
                         }
                     });
                 ui.checkbox(
-                    &mut self.config.ui.minimize_to_tray,
-                    "Menutup jendela menyembunyikan ke tray (pembacaan tetap jalan)",
-                );
-                ui.checkbox(
                     &mut self.config.ui.start_hidden,
-                    "Mulai tanpa jendela — langsung ke tray saat program dijalankan",
+                    "Start without a window — go straight to the tray",
+                );
+                theme::hint(
+                    ui,
+                    &p,
+                    "Closing the window always hides it to the tray. Use Exit application to stop the bridge.",
                 );
                 if self.tray.is_none() {
-                    theme::hint(ui, &p, "Ikon tray tidak tersedia di mesin ini, jadi dua pilihan di atas tidak berlaku.");
-                }
-                ui.add_space(8.0);
-                if theme::secondary_button(ui, &p, "Simpan pengaturan tampilan") {
-                    self.save_ui_settings(ui.ctx());
+                    theme::hint(
+                        ui,
+                        &p,
+                        "The tray icon is unavailable on this machine, so closing the window quits the program.",
+                    );
                 }
             });
 
             ui.add_space(12.0);
 
-            // ── kata sandi ─────────────────────────────────────────────────
+            // ── admin password ─────────────────────────────────────────────
             theme::card_full(ui, &p, |ui| {
                 theme::section(
                     ui,
                     &p,
-                    "Kata sandi konfigurasi",
-                    Some("Mencegah pengaturan diubah orang lain di komputer ini."),
+                    "Admin password",
+                    Some("Guards the admin panel on this computer."),
                 );
                 theme::hint(
                     ui,
                     &p,
                     if self.config.security.has_password() {
-                        "Kata sandi terpasang. Kosongkan kedua kolom lalu simpan untuk menghapusnya."
+                        "A password is set. Leave both fields empty and save to remove it."
                     } else {
-                        "Belum ada kata sandi — siapa pun yang memakai komputer ini bisa mengubah pengaturan."
+                        "No password yet — anyone at this computer can open the admin panel."
                     },
                 );
                 ui.add_space(8.0);
                 egui::Grid::new("pw-grid").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
-                    ui.label("Kata sandi baru");
+                    ui.label("New password");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.new_password)
                             .password(true)
                             .desired_width(220.0),
                     );
                     ui.end_row();
-                    ui.label("Ulangi");
+                    ui.label("Repeat");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.password_repeat)
                             .password(true)
@@ -1102,89 +1012,32 @@ impl App {
                 });
             });
 
-            if let Some((msg, ok)) = &self.notice {
-                ui.add_space(12.0);
-                ui.label(egui::RichText::new(msg).color(if *ok { p.ok } else { p.err }));
-            }
-
-            // Tombol simpan ada di bilah bawah (ui_settings_bar) supaya selalu terlihat.
             ui.add_space(10.0);
-        });
-    }
-
-    /// Simpan pengaturan dari tab Pengaturan, termasuk kata sandi baru bila diisi.
-    fn commit_pengaturan(&mut self) {
-        if !self.new_password.is_empty() || !self.password_repeat.is_empty() {
-            if self.new_password != self.password_repeat {
-                self.notice = Some(("Kata sandi baru tidak sama saat diulang.".into(), false));
-                return;
-            }
-            let baru = self.new_password.clone();
-            self.config.security.set_password(&baru);
-            self.new_password.clear();
-            self.password_repeat.clear();
-            self.unlocked = true; // yang baru memasang tidak perlu mengetik ulang
-        }
-        self.apply();
-    }
-
-    fn ui_unlock(&mut self, ui: &mut egui::Ui) {
-        let p = self.palette();
-        ui.add_space(50.0);
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("Pengaturan terkunci").size(20.0).strong().color(p.text));
-            ui.add_space(4.0);
-            theme::hint(ui, &p, "Masukkan kata sandi konfigurasi untuk membuka penyuntingan.");
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - 330.0).max(0.0) / 2.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.password_input)
-                        .password(true)
-                        .hint_text("kata sandi")
-                        .desired_width(210.0),
-                );
-                if theme::primary_button(ui, &p, "Buka") {
-                    if self.config.security.verify(&self.password_input) {
-                        self.unlocked = true;
-                        self.password_input.clear();
-                        self.notice = Some(("Pengaturan dibuka untuk sesi ini.".into(), true));
-                    } else {
-                        self.notice = Some(("Kata sandi salah.".into(), false));
-                    }
-                }
-            });
-            if let Some((msg, ok)) = &self.notice {
-                ui.add_space(12.0);
-                ui.label(egui::RichText::new(msg).color(if *ok { p.ok } else { p.err }));
-            }
-            ui.add_space(12.0);
-            theme::hint(ui, &p, "Pembacaan berat dan endpoint HTTP tetap berjalan selama pengaturan terkunci.");
         });
     }
 
     fn ui_simulator(&mut self, ui: &mut egui::Ui) {
         let p = self.palette();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.add_space(8.0);
+            ui.add_space(6.0);
             theme::card_full(ui, &p, |ui| {
                 theme::section(
                     ui,
                     &p,
-                    "Simulator timbangan",
-                    Some("Menghasilkan siklus menimbang buatan: nol, naik, stabil, lalu turun."),
+                    "Weight simulator",
+                    Some("Produces a fake weighing cycle: zero, ramp up, hold, then back down."),
                 );
-                ui.checkbox(&mut self.config.simulator.enabled, "Simulator aktif");
+                ui.checkbox(&mut self.config.simulator.enabled, "Simulator enabled");
 
                 ui.add_space(10.0);
                 egui::Grid::new("sim-grid").num_columns(4).spacing([16.0, 10.0]).show(ui, |ui| {
-                    ui.label("Berat target (kg)");
+                    ui.label("Target weight (kg)");
                     ui.add(
                         egui::DragValue::new(&mut self.config.simulator.target)
                             .speed(0.1)
                             .range(0.0..=200_000.0),
                     );
-                    ui.label("Langkah naik");
+                    ui.label("Ramp step");
                     ui.add(
                         egui::DragValue::new(&mut self.config.simulator.ramp_step)
                             .speed(0.1)
@@ -1194,7 +1047,7 @@ impl App {
 
                     ui.label("Interval (ms)");
                     ui.add(egui::DragValue::new(&mut self.config.simulator.interval_ms).range(20..=10_000));
-                    ui.label("Goncangan (± kg)");
+                    ui.label("Jitter (± kg)");
                     ui.add(
                         egui::DragValue::new(&mut self.config.simulator.jitter)
                             .speed(0.005)
@@ -1202,40 +1055,40 @@ impl App {
                     );
                     ui.end_row();
 
-                    ui.label("Tahan di target (ms)");
+                    ui.label("Hold at target (ms)");
                     ui.add(egui::DragValue::new(&mut self.config.simulator.hold_ms).range(0..=600_000));
-                    ui.label("Diam di nol (ms)");
+                    ui.label("Zero pause (ms)");
                     ui.add(egui::DragValue::new(&mut self.config.simulator.zero_pause_ms).range(0..=600_000));
                     ui.end_row();
                 });
 
                 ui.add_space(12.0);
                 ui.horizontal_wrapped(|ui| {
-                    if theme::primary_button(ui, &p, "Terapkan simulator") {
+                    if theme::primary_button(ui, &p, "Apply simulator") {
                         self.engine.send(Command::SetSimulator {
                             enabled: self.config.simulator.enabled,
                             target: Some(self.config.simulator.target),
                         });
                         self.notice = Some((
-                            "Simulator diperbarui. Tekan \"Simpan & Terapkan\" di tab Pengaturan agar tersimpan permanen."
+                            "Simulator updated. Use Save & apply on the Settings tab to persist it."
                                 .into(),
                             true,
                         ));
                     }
-                    if theme::secondary_button(ui, &p, "Matikan simulator") {
+                    if theme::secondary_button(ui, &p, "Turn off simulator") {
                         self.config.simulator.enabled = false;
                         self.engine.send(Command::SetSimulator {
                             enabled: false,
                             target: None,
                         });
-                        self.notice = Some(("Simulator dimatikan.".into(), true));
+                        self.notice = Some(("Simulator turned off.".into(), true));
                     }
                 });
 
                 ui.add_space(12.0);
                 theme::card_alt(&p).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    theme::label(ui, &p, "bacaan sekarang");
+                    theme::label(ui, &p, "current reading");
                     let reading = &self.snapshot.reading;
                     ui.horizontal(|ui| {
                         let color = if reading.stable { p.ok } else { p.warn };
@@ -1250,7 +1103,7 @@ impl App {
                         ui.add_space(10.0);
                         theme::pill(
                             ui,
-                            if reading.stable { "STABIL" } else { "BELUM STABIL" },
+                            if reading.stable { "STABLE" } else { "UNSTABLE" },
                             color,
                             color.gamma_multiply(0.18),
                         );
@@ -1270,15 +1123,15 @@ impl App {
         let p = self.palette();
         let log_path = self.engine.config_path().with_file_name("weightbridge.log");
         let lines = self.logger.tail(300);
-        ui.add_space(8.0);
+        ui.add_space(6.0);
         theme::card_full(ui, &p, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Log").size(16.0).strong().color(p.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    theme::hint(ui, &p, &format!("{} baris terakhir", lines.len()));
+                    theme::hint(ui, &p, &format!("last {} lines", lines.len()));
                 });
             });
-            theme::hint(ui, &p, &format!("Berkas: {}", log_path.display()));
+            theme::hint(ui, &p, &format!("File: {}", log_path.display()));
             if let Some(note) = &self.tray_note {
                 theme::hint(ui, &p, note);
             }
@@ -1295,7 +1148,7 @@ impl App {
                             theme::hint(
                                 ui,
                                 &p,
-                                "Belum ada catatan. Aktivitas port serial dan server akan muncul di sini.",
+                                "No entries yet. Serial port and server activity will appear here.",
                             );
                         });
                         ui.add_space(24.0);
@@ -1323,24 +1176,24 @@ impl App {
     }
 }
 
-/// Panggil endpoint HTTP program sendiri untuk uji cepat dari GUI.
+/// Quick check of the program's own HTTP endpoint.
 fn http_probe(addr: &str, path: &str) -> Result<String, String> {
     use std::io::{Read, Write};
     if addr.is_empty() {
-        return Err("server HTTP belum siap".into());
+        return Err("the HTTP server is not ready".into());
     }
-    // Bila server mengikat 0.0.0.0, hubungi lewat loopback agar tidak bergantung firewall.
+    // When the server binds 0.0.0.0, talk to it over loopback so a firewall does not matter.
     let target = addr.replace("0.0.0.0:", "127.0.0.1:");
     let mut stream = std::net::TcpStream::connect(&target)
-        .map_err(|e| format!("tidak bisa menghubungi {target}: {e}"))?;
+        .map_err(|e| format!("cannot reach {target}: {e}"))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     stream
         .write_all(format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").as_bytes())
-        .map_err(|e| format!("gagal mengirim permintaan: {e}"))?;
+        .map_err(|e| format!("could not send the request: {e}"))?;
     let mut raw = String::new();
     stream
         .read_to_string(&mut raw)
-        .map_err(|e| format!("gagal membaca jawaban: {e}"))?;
+        .map_err(|e| format!("could not read the reply: {e}"))?;
     Ok(raw.split("\r\n\r\n").nth(1).unwrap_or("").trim().to_string())
 }
 
@@ -1352,45 +1205,39 @@ fn trim_for_display(text: &str, max: usize) -> String {
     }
 }
 
-/// Satu sumber kebenaran untuk label keadaan — dipakai header dan bilah bawah.
+/// One source of truth for the connection label: operator header and admin header.
 fn connection_state(snapshot: &Snapshot, p: &Palette) -> (String, egui::Color32) {
     if !snapshot.parser_ok {
-        ("POLA FRAME SALAH".to_string(), p.err)
+        ("FRAME ERROR".to_string(), p.err)
     } else if snapshot.reading.source == "simulator" {
-        ("SIMULATOR AKTIF".to_string(), p.warn)
+        ("SIMULATOR".to_string(), p.warn)
     } else if snapshot.serial_open {
-        (
-            match snapshot.last_frame_age_ms {
-                Some(age) => format!("TERHUBUNG · {} lalu", format_age(age)),
-                None => "TERHUBUNG".to_string(),
-            },
-            p.ok,
-        )
+        ("ONLINE".to_string(), p.ok)
     } else {
-        ("MENUNGGU PERANGKAT".to_string(), p.dim)
+        ("OFFLINE".to_string(), p.dim)
     }
 }
 
 fn format_duration(seconds: u64) -> String {
-    let jam = seconds / 3600;
-    let menit = (seconds % 3600) / 60;
-    let detik = seconds % 60;
-    if jam > 0 {
-        format!("{jam} jam {menit} mnt")
-    } else if menit > 0 {
-        format!("{menit} mnt {detik} dtk")
+    let hours = seconds / 3600;
+    let minutes = (seconds % 3600) / 60;
+    let secs = seconds % 60;
+    if hours > 0 {
+        format!("{hours}h {minutes}m")
+    } else if minutes > 0 {
+        format!("{minutes}m {secs}s")
     } else {
-        format!("{detik} dtk")
+        format!("{secs}s")
     }
 }
 
 fn format_age(ms: u64) -> String {
     if ms < 1_000 {
-        format!("{ms} ms")
+        format!("{ms} ms ago")
     } else if ms < 60_000 {
-        format!("{:.1} detik", ms as f64 / 1000.0)
+        format!("{:.1}s ago", ms as f64 / 1000.0)
     } else {
-        format_duration(ms / 1000)
+        format!("{} ago", format_duration(ms / 1000))
     }
 }
 
@@ -1398,7 +1245,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([980.0, 720.0])
-            .with_min_inner_size([800.0, 580.0])
+            .with_min_inner_size([760.0, 560.0])
             .with_title("Weightbridge Bridge")
             .with_icon(tray::window_icon()),
         ..Default::default()

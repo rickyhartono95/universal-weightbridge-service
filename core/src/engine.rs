@@ -90,12 +90,12 @@ impl Engine {
         let cfg = match Config::load(&config_path) {
             Ok(cfg) => cfg,
             Err(err) => {
-                logger.error(format!("{err} — memakai pengaturan default"));
+                logger.error(format!("{err} — using default settings"));
                 Config::default().normalized()
             }
         };
         logger.info(format!(
-            "weightbridge v{} · konfigurasi {}",
+            "weightbridge v{} · configuration {}",
             crate::state::VERSION,
             config_path.display()
         ));
@@ -151,7 +151,7 @@ impl Engine {
                             if let Err(err) = new_cfg.save(&config_path) {
                                 logger.error(&err);
                             } else {
-                                logger.info(format!("konfigurasi disimpan ke {}", config_path.display()));
+                                logger.info(format!("configuration saved to {}", config_path.display()));
                             }
                             if let Ok(mut guard) = config.lock() {
                                 *guard = new_cfg.clone();
@@ -180,7 +180,7 @@ impl Engine {
                             cfg = new_cfg;
                         }
                         Ok(Command::Restart) => {
-                            logger.info("buka ulang atas permintaan");
+                            logger.info("restart requested");
                             children.stop_all();
                             start_children(&mut children, &shared, &logger, &config, &cfg, &tx, true);
                             shared.note_restart();
@@ -196,7 +196,7 @@ impl Engine {
                         children.serial = None;
                         children.serial_stop = None;
                         if shared.snapshot().parser_ok {
-                            logger.warn("pembaca serial berhenti sendiri — dijalankan ulang");
+                            logger.warn("serial reader stopped on its own — restarting");
                             spawn_serial(&mut children, &shared, &logger, &cfg);
                             shared.note_restart();
                         }
@@ -219,16 +219,16 @@ impl Engine {
                                 http_failures += 1;
                                 if http_failures == 1 || http_failures % 20 == 0 {
                                     logger.error(format!(
-                                        "server HTTP belum bisa dinyalakan (percobaan ke-{http_failures}): {err}"
+                                        "HTTP server could not start (attempt {http_failures}): {err}"
                                     ));
                                 }
-                                shared.set_error(format!("server HTTP gagal: {err}"));
+                                shared.set_error(format!("HTTP server failed: {err}"));
                             }
                         }
                     }
 
                     if cfg.simulator.enabled && children.sim.as_ref().is_some_and(|h| h.is_finished()) {
-                        logger.warn("simulator berhenti sendiri — dijalankan ulang");
+                        logger.warn("simulator stopped on its own — restarting");
                         restart_simulator(&mut children, &shared, &logger, &config, &cfg);
                     }
                 }
@@ -317,8 +317,8 @@ fn start_children(
     }
 
     if let Err(err) = spawn_http_server(children, shared, logger, config, cfg, tx) {
-        logger.error(format!("server HTTP gagal: {err}"));
-        shared.set_error(format!("server HTTP gagal: {err}"));
+        logger.error(format!("HTTP server failed: {err}"));
+        shared.set_error(format!("HTTP server failed: {err}"));
         shared.set_http("", cfg.http.lan_enabled);
     }
 }
@@ -344,11 +344,11 @@ fn spawn_http_server(
     children.http_stop = Some(stop);
     children.http = Some(handle);
     logger.info(format!(
-        "HTTP mendengarkan di http://{addr} ({})",
+        "HTTP listening on http://{addr} ({})",
         if cfg.http.lan_enabled {
-            "dapat diakses LAN"
+            "LAN accessible"
         } else {
-            "hanya komputer ini"
+            "this computer only"
         }
     ));
     Ok(())

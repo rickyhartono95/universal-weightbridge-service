@@ -163,36 +163,6 @@ pub fn pill(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
 }
 
 /// Satu sel "keterangan → nilai" untuk grid informasi.
-pub fn kv(ui: &mut egui::Ui, p: &Palette, key: &str, value: &str, value_color: Option<Color32>) {
-    egui::Frame::none()
-        .fill(p.card_alt)
-        .stroke(Stroke::new(1.0_f32, p.border))
-        .rounding(Rounding::same(10.0))
-        .inner_margin(egui::Margin::symmetric(12.0, 9.0))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width().max(120.0));
-            label(ui, p, key);
-            ui.add_space(2.0);
-            let mut text = egui::RichText::new(value).size(14.0);
-            if looks_numeric(value) {
-                text = text.monospace();
-            }
-            if let Some(color) = value_color {
-                text = text.color(color);
-            }
-            ui.label(text);
-        });
-}
-
-/// Angka, alamat, dan kode lebih mudah dibandingkan bila memakai huruf monospace;
-/// kalimat biasa justru jadi terlalu lebar (dan tadi terpotong di kartu sempit).
-fn looks_numeric(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .chars()
-            .all(|c| c.is_ascii_digit() || matches!(c, '.' | ':' | '/' | '—' | '‑' | '-' | ' ' | '+'))
-}
-
 /// Tombol tab pada bilah atas.
 ///
 /// Tab aktif ditandai dua hal sekaligus — latar berwarna dan garis bawah — supaya
@@ -258,6 +228,30 @@ pub fn status_pill(ui: &mut egui::Ui, text: &str, color: Color32) {
         ),
         galley,
         color,
+    );
+}
+
+/// Lencana kecil yang lebarnya mengikuti teks.
+///
+/// Berbeda dengan `pill`, ukurannya dihitung dari teks dan dialokasikan tepat —
+/// jadi ia tidak melar memenuhi lebar saat dipakai di dalam `vertical_centered`.
+pub fn badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), FontId::proportional(12.5), fg);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(galley.size().x + 28.0, 26.0),
+        egui::Sense::hover(),
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, Rounding::same(999.0), bg);
+    painter.galley(
+        egui::pos2(
+            rect.center().x - galley.size().x / 2.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        fg,
     );
 }
 

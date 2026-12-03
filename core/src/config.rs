@@ -127,11 +127,11 @@ impl Default for ParserConfig {
     }
 }
 
-/// Preset yang bisa dipilih pengguna dari GUI. Semuanya hanya regex — tidak ada kode
-/// khusus per merek, jadi merek yang belum terdaftar tetap bisa dipakai.
+/// Presets offered in the GUI. All of them are plain regexes — there is no
+/// brand-specific code, so an unlisted brand can still be used.
 pub const PRESETS: &[(&str, &str)] = &[
     (
-        "Angka pertama (universal)",
+        "First number (universal)",
         r"(?P<weight>[+-]?\d+(?:[.,]\d+)?)",
     ),
     (
@@ -143,7 +143,7 @@ pub const PRESETS: &[(&str, &str)] = &[
         r"(?i)(?P<stable>ST|US)\s*[,\s]\s*(?P<weight>[+-]?\d+(?:[.,]\d+)?)\s*(?P<unit>kg|g|t|lb)?",
     ),
     (
-        "Tanpa status, dengan satuan: 12.34 kg",
+        "No status, with unit: 12.34 kg",
         r"(?i)(?P<weight>[+-]?\d+(?:[.,]\d+)?)\s*(?P<unit>kg|g|t|lb)",
     ),
 ];
@@ -348,19 +348,19 @@ impl Config {
         match std::fs::read_to_string(path) {
             Ok(raw) => serde_json::from_str(&raw)
                 .map(|c: Config| c.normalized())
-                .map_err(|e| format!("konfigurasi tidak bisa dibaca ({}): {e}", path.display())),
+                .map_err(|e| format!("cannot read the configuration ({}): {e}", path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default().normalized()),
-            Err(e) => Err(format!("konfigurasi tidak bisa dibuka: {e}")),
+            Err(e) => Err(format!("cannot open the configuration: {e}")),
         }
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let json = serde_json::to_string_pretty(&self.clone().normalized())
-            .map_err(|e| format!("konfigurasi tidak bisa diserialisasi: {e}"))?;
+            .map_err(|e| format!("cannot serialise the configuration: {e}"))?;
         // Tulis ke berkas sementara lalu ganti nama: kalau listrik mati saat menulis,
         // konfigurasi lama tetap utuh.
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, json).map_err(|e| format!("gagal menulis konfigurasi: {e}"))?;
+        std::fs::write(&tmp, json).map_err(|e| format!("could not write the configuration: {e}"))?;
 
         // Di Windows `rename` MENOLAK menimpa berkas yang sudah ada (berbeda dari Linux),
         // sehingga penyimpanan kedua kali akan gagal. Karena itu berkas lama dipindah ke
@@ -369,9 +369,9 @@ impl Config {
         if path.exists() {
             let _ = std::fs::remove_file(&backup);
             std::fs::rename(path, &backup)
-                .map_err(|e| format!("gagal menyiapkan berkas konfigurasi lama: {e}"))?;
+                .map_err(|e| format!("could not prepare the previous configuration file: {e}"))?;
         }
-        std::fs::rename(&tmp, path).map_err(|e| format!("gagal menyimpan konfigurasi: {e}"))
+        std::fs::rename(&tmp, path).map_err(|e| format!("could not save the configuration: {e}"))
     }
 
     /// Menjepit nilai yang mustahil agar program tidak gagal start karena salah ketik.

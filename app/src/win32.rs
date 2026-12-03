@@ -94,7 +94,7 @@ mod imp {
         let judul = utf16(JUDUL);
         let hwnd = unsafe { FindWindowW(std::ptr::null(), judul.as_ptr()) };
         if hwnd.is_null() {
-            return Err("jendela program yang berjalan tidak ditemukan".into());
+            return Err("the running program's window could not be found".into());
         }
         unsafe {
             ShowWindow(hwnd, SW_SHOWNORMAL);
@@ -105,13 +105,13 @@ mod imp {
     }
 
     pub fn hide() -> Result<(), String> {
-        let hwnd = cari_jendela().ok_or_else(|| "jendela program tidak ditemukan".to_string())?;
+        let hwnd = cari_jendela().ok_or_else(|| "the program window could not be found".to_string())?;
         unsafe { ShowWindow(hwnd, SW_HIDE) };
         Ok(())
     }
 
     pub fn show() -> Result<(), String> {
-        let hwnd = cari_jendela().ok_or_else(|| "jendela program tidak ditemukan".to_string())?;
+        let hwnd = cari_jendela().ok_or_else(|| "the program window could not be found".to_string())?;
         unsafe {
             ShowWindow(hwnd, SW_SHOWNORMAL);
             ShowWindow(hwnd, SW_RESTORE);
@@ -130,16 +130,16 @@ mod imp {
 
     #[allow(dead_code)] // dipanggil jalur Windows saja
     pub fn show_existing() -> Result<(), String> {
-        Err("hanya didukung di Windows".into())
+        Err("only supported on Windows".into())
     }
 
     pub fn hide() -> Result<(), String> {
-        Err("menyembunyikan jendela hanya didukung di Windows".into())
+        Err("hiding the window is only supported on Windows".into())
     }
 
     #[allow(dead_code)] // dipanggil tray, yang hanya dibangun untuk Windows
     pub fn show() -> Result<(), String> {
-        Err("menampilkan jendela hanya didukung di Windows".into())
+        Err("showing the window is only supported on Windows".into())
     }
 }
 

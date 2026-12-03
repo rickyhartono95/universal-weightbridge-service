@@ -54,7 +54,7 @@ pub fn spawn(
         let hold = Duration::from_millis(cfg.hold_ms);
         let zero_pause = Duration::from_millis(cfg.zero_pause_ms);
         logger.info(format!(
-            "simulator aktif: target {:.3} {}, langkah {:.3}, interval {} ms",
+            "simulator running: target {:.3} {}, step {:.3}, interval {} ms",
             cfg.target, "kg", cfg.ramp_step, cfg.interval_ms
         ));
 
@@ -103,7 +103,7 @@ pub fn spawn(
             }
         }
 
-        logger.info("simulator berhenti");
+        logger.info("simulator stopped");
     })
 }
 

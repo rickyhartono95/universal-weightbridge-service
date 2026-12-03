@@ -29,9 +29,9 @@ pub struct FrameParser {
 
 impl FrameParser {
     pub fn new(cfg: &ParserConfig) -> Result<Self, String> {
-        let re = Regex::new(&cfg.pattern).map_err(|e| format!("pola regex tidak sah: {e}"))?;
+        let re = Regex::new(&cfg.pattern).map_err(|e| format!("invalid regex: {e}"))?;
         if !re.capture_names().flatten().any(|n| n == "weight") {
-            return Err("pola regex wajib punya grup bernama (?P<weight>…)".into());
+            return Err("the regex must contain a named group (?P<weight>…)".into());
         }
         Ok(Self {
             re,

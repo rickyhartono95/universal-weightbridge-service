@@ -63,7 +63,7 @@ fn flow_control(name: &str) -> FlowControl {
 pub fn open_port(cfg: &SerialConfig) -> Result<Box<dyn SerialPort>, String> {
     let port = cfg.port.trim();
     if port.is_empty() {
-        return Err("port serial belum dipilih".into());
+        return Err("no serial port selected".into());
     }
     serialport::new(port, cfg.baud_rate)
         .data_bits(data_bits(cfg.data_bits))
@@ -72,7 +72,7 @@ pub fn open_port(cfg: &SerialConfig) -> Result<Box<dyn SerialPort>, String> {
         .flow_control(flow_control(&cfg.flow_control))
         .timeout(Duration::from_millis(cfg.read_timeout_ms))
         .open()
-        .map_err(|e| format!("tidak bisa membuka {port}: {e}"))
+        .map_err(|e| format!("cannot open {port}: {e}"))
 }
 
 pub fn spawn(
@@ -93,7 +93,7 @@ fn run(shared: Arc<Shared>, logger: Arc<Logger>, cfg: Config, stop: Arc<AtomicBo
         Err(err) => {
             // Pola yang salah tidak boleh membuat proses berputar sia-sia: laporkan sekali,
             // tandai di GUI, lalu berhenti. Pengguna memperbaiki polanya di tab Pengaturan.
-            let message = format!("pola frame tidak bisa dipakai: {err}");
+            let message = format!("frame pattern cannot be used: {err}");
             logger.error(&message);
             shared.set_parser_ok(false);
             shared.set_error(message);
@@ -112,8 +112,8 @@ fn run(shared: Arc<Shared>, logger: Arc<Logger>, cfg: Config, stop: Arc<AtomicBo
     let idle_sleep = Duration::from_millis(cfg.watchdog.check_interval_ms.min(250));
 
     logger.info(format!(
-        "pembaca serial mulai: port '{}', {} baud, frame mode '{}'",
-        if cfg.serial.port.is_empty() { "<belum dipilih>" } else { &cfg.serial.port },
+        "serial reader started: port '{}', {} baud, frame mode '{}'",
+        if cfg.serial.port.is_empty() { "<not selected>" } else { &cfg.serial.port },
         cfg.serial.baud_rate,
         cfg.framing.mode
     ));
@@ -123,7 +123,7 @@ fn run(shared: Arc<Shared>, logger: Arc<Logger>, cfg: Config, stop: Arc<AtomicBo
         if port.is_none() {
             match open_port(&cfg.serial) {
                 Ok(opened) => {
-                    logger.info(format!("port {} terbuka", cfg.serial.port));
+                    logger.info(format!("port {} opened", cfg.serial.port));
                     shared.clear_error();
                     shared.set_serial(true, &cfg.serial.port);
                     if open_failures > 0 {
@@ -138,7 +138,7 @@ fn run(shared: Arc<Shared>, logger: Arc<Logger>, cfg: Config, stop: Arc<AtomicBo
                 Err(err) => {
                     open_failures += 1;
                     if open_failures == 1 || open_failures % 15 == 0 {
-                        logger.error(format!("{err} (percobaan ke-{open_failures})"));
+                        logger.error(format!("{err} (attempt {open_failures})"));
                     }
                     shared.set_error(err);
                     if cfg.watchdog.restart_process_after_failures > 0
@@ -199,7 +199,7 @@ fn run(shared: Arc<Shared>, logger: Arc<Logger>, cfg: Config, stop: Arc<AtomicBo
                     invalid_frames += 1;
                     if invalid_frames == 1 || invalid_frames % 100 == 0 {
                         logger.warn(format!(
-                            "frame tidak bisa dibaca (ke-{invalid_frames}): {:?}",
+                            "unreadable frame (#{invalid_frames}): {:?}",
                             frame.chars().take(40).collect::<String>()
                         ));
                     }
@@ -210,11 +210,11 @@ fn run(shared: Arc<Shared>, logger: Arc<Logger>, cfg: Config, stop: Arc<AtomicBo
         // ── pengawas: tidak ada frame sah selama batas → buka ulang ────────────
         if last_frame_at.elapsed() > watchdog_timeout {
             logger.warn(format!(
-                "tidak ada frame sah selama {} detik — port {} dibuka ulang",
+                "no valid frame for {} s — reopening port {}",
                 cfg.watchdog.no_frame_restart_s, cfg.serial.port
             ));
             shared.set_error(format!(
-                "tidak ada data selama {} detik; port dibuka ulang",
+                "no data for {} s; port reopened",
                 cfg.watchdog.no_frame_restart_s
             ));
             port = None;
@@ -233,14 +233,14 @@ fn run(shared: Arc<Shared>, logger: Arc<Logger>, cfg: Config, stop: Arc<AtomicBo
     }
 
     shared.set_serial(false, "");
-    logger.info("pembaca serial berhenti");
+    logger.info("serial reader stopped");
 }
 
 /// Jalan terakhir bila port terus-menerus gagal dibuka (biasanya driver COM yang mengunci):
 /// jalankan executable yang sama, lalu keluar. Default mati (`restart_process_after_failures`
 /// = 0) karena di GUI ini akan terlihat seperti aplikasi menutup diri sendiri.
 fn restart_process(logger: &Logger) -> ! {
-    logger.error("batas percobaan membuka port terlampaui — menjalankan ulang proses");
+    logger.error("too many failed attempts to open the port — restarting the process");
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::process::Command::new(exe).spawn();
     }
@@ -266,7 +266,7 @@ mod tests {
     fn empty_port_name_is_rejected_with_clear_message() {
         let cfg = SerialConfig::default();
         let err = open_port(&cfg).unwrap_err();
-        assert!(err.contains("belum dipilih"), "{err}");
+        assert!(err.contains("no serial port selected"), "{err}");
     }
 
     #[test]

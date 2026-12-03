@@ -77,7 +77,7 @@ pub fn spawn(
     http_cfg: HttpConfig,
 ) -> Result<(String, Arc<AtomicBool>, JoinHandle<()>), String> {
     let addr = http_cfg.bind_addr();
-    let server = Server::http(&addr).map_err(|e| format!("tidak bisa mengikat {addr}: {e}"))?;
+    let server = Server::http(&addr).map_err(|e| format!("cannot bind {addr}: {e}"))?;
     let stop = Arc::new(AtomicBool::new(false));
     let cors = http_cfg.cors_origin.clone();
 
@@ -89,7 +89,7 @@ pub fn spawn(
         let cors = cors.clone();
         let bind_for_log = addr.clone();
         std::thread::spawn(move || {
-            logger.info(format!("server HTTP siap di {bind_for_log}"));
+            logger.info(format!("HTTP server ready at {bind_for_log}"));
             let aktif = Arc::new(AtomicUsize::new(0));
             while !stop.load(Ordering::Relaxed) {
                 match server.recv_timeout(Duration::from_millis(250)) {
@@ -99,7 +99,7 @@ pub fn spawn(
                         if aktif.load(Ordering::Relaxed) >= MAX_CONCURRENT_REQUESTS {
                             let _ = request.respond(json(
                                 503,
-                                serde_json::json!({"ok": false, "error": "terlalu banyak permintaan bersamaan"}),
+                                serde_json::json!({"ok": false, "error": "too many concurrent requests"}),
                                 &cors,
                             ));
                             continue;
@@ -113,19 +113,19 @@ pub fn spawn(
                         let aktif_selesai = aktif.clone();
                         std::thread::spawn(move || {
                             if let Err(err) = handle_request(request, &shared, &config, &commands, &cors) {
-                                logger.warn(format!("permintaan HTTP gagal: {err}"));
+                                logger.warn(format!("HTTP request failed: {err}"));
                             }
                             aktif_selesai.fetch_sub(1, Ordering::Relaxed);
                         });
                     }
                     Ok(None) => {}
                     Err(err) => {
-                        logger.error(format!("server HTTP berhenti: {err}"));
+                        logger.error(format!("HTTP server stopped: {err}"));
                         break;
                     }
                 }
             }
-            logger.info("server HTTP berhenti");
+            logger.info("HTTP server stopped");
         })
     };
 
@@ -273,14 +273,14 @@ fn handle_request(
             if !authorized(&request, &cfg) {
                 return request.respond(json(
                     401,
-                    serde_json::json!({"ok": false, "error": "kata sandi salah atau kosong"}),
+                    serde_json::json!({"ok": false, "error": "wrong or empty password"}),
                     cors,
                 ));
             }
             let Some(body) = body.as_deref() else {
                 return request.respond(json(
                     400,
-                    serde_json::json!({"ok": false, "error": "badan permintaan tidak terbaca"}),
+                    serde_json::json!({"ok": false, "error": "request body could not be read"}),
                     cors,
                 ));
             };
@@ -300,7 +300,7 @@ fn handle_request(
                 }
                 Err(err) => json(
                     400,
-                    serde_json::json!({"ok": false, "error": format!("JSON tidak sah: {err}")}),
+                    serde_json::json!({"ok": false, "error": format!("invalid JSON: {err}")}),
                     cors,
                 ),
             }
@@ -310,14 +310,14 @@ fn handle_request(
             if !authorized(&request, &cfg) {
                 return request.respond(json(
                     401,
-                    serde_json::json!({"ok": false, "error": "kata sandi salah atau kosong"}),
+                    serde_json::json!({"ok": false, "error": "wrong or empty password"}),
                     cors,
                 ));
             }
             let Some(body) = body.as_deref() else {
                 return request.respond(json(
                     400,
-                    serde_json::json!({"ok": false, "error": "badan permintaan tidak terbaca"}),
+                    serde_json::json!({"ok": false, "error": "request body could not be read"}),
                     cors,
                 ));
             };
@@ -328,13 +328,13 @@ fn handle_request(
                     let _ = commands.send(Command::ApplyConfig(Box::new(new_cfg)));
                     json(
                         202,
-                        serde_json::json!({"ok": true, "message": "konfigurasi diterapkan"}),
+                        serde_json::json!({"ok": true, "message": "configuration applied"}),
                         cors,
                     )
                 }
                 Err(err) => json(
                     400,
-                    serde_json::json!({"ok": false, "error": format!("konfigurasi tidak sah: {err}")}),
+                    serde_json::json!({"ok": false, "error": format!("invalid configuration: {err}")}),
                     cors,
                 ),
             }
@@ -342,7 +342,7 @@ fn handle_request(
 
         _ => json(
             404,
-            serde_json::json!({"ok": false, "error": format!("endpoint tidak dikenal: {path}")}),
+            serde_json::json!({"ok": false, "error": format!("unknown endpoint: {path}")}),
             cors,
         ),
     };
@@ -528,7 +528,7 @@ mod tests {
     #[test]
     fn unknown_endpoint_returns_404_json() {
         let (addr, _shared, _config, stop, handle, _logger) = start_test_server(Config::default());
-        let (status, body) = get(&addr, "/api/tidak-ada", None);
+        let (status, body) = get(&addr, "/api/no-such-endpoint", None);
         assert_eq!(status, 404);
         assert_eq!(body["ok"], false);
         stop.store(true, Ordering::Relaxed);
