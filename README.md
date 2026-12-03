@@ -1,201 +1,335 @@
 # universal-weightbridge-service
 
-One small process on the weighbridge PC that owns the indicator's serial port and serves the weight
-to everything else over HTTP. It reads any indicator (the protocol is configuration, not code), it
-can stand in for one when the hardware is not there yet, it restarts itself when the line goes quiet,
-and its settings are open until you decide to lock them.
+Program Windows (GUI) yang membaca **indikator timbangan / weightbridge** dari port serial
+lalu menyajikannya sebagai **HTTP lokal**, sehingga aplikasi web timbangan bisa membaca
+angka berat tanpa harus berbicara langsung ke COM port.
+
+Dibangun dengan Rust. Satu berkas `.exe`, tanpa installer, tanpa runtime tambahan.
+
+> **Dua versi di repo ini.**
+> `main` berisi versi Rust — yang dipakai sekarang, satu `.exe` tanpa runtime.
+> Branch **`Go`** menyimpan versi Go sebelumnya secara utuh, termasuk `deploy/` dan catatan
+> pemasangan sebagai service Windows di sana. Versi Go tidak lagi dikembangkan.
+
+---
+
+## 1. Ringkas cara kerja
 
 ```
-Indikator ──RS232/USB──> agent (127.0.0.1:8765) <──SSE + REST── web app / station UI
-                              │
-                              └──(opsional)──> backend pusat (tiket, laporan)
+Indikator timbangan ──RS-232/USB-serial──▶ COM port
+                                              │
+                                    WeightbridgeBridge.exe
+                                    ├── pembaca serial  → potong frame → ambil angka
+                                    ├── penilai stabil  → "stabil" setelah angka bertahan
+                                    ├── server HTTP     → http://127.0.0.1:17777/api/weight
+                                    ├── simulator       → siklus menimbang buatan
+                                    └── pengawas        → buka ulang port bila data berhenti
+                                              │
+                                    Aplikasi web timbangan (browser/fetch)
 ```
 
-## Kenapa service terpisah
+Jendela GUI hanya untuk melihat status dan mengubah pengaturan. Pembacaan serial dan
+server HTTP berjalan di thread sendiri, jadi menutup/meminimalkan jendela tidak
+menghentikan timbangan.
 
-- **Satu port, satu pemilik.** COM port hanya bisa dipegang satu proses. Tanpa agent, setiap program
-  yang ingin bobot harus berebut kabel.
-- **Browser tidak bisa membaca COM tanpa Web Serial**, yang hanya ada di Chromium, minta izin per-tab,
-  danhilang begitu tab ditutup. Agent hidup sebagai service, tidak peduli ada tab atau tidak.
-- **Internet mati tidak menghentikan penimbangan.** Agent tetap membaca; web app bisa meng-queue
-  tiketnya sendiri.
+---
 
-## Quick start
+## 2. Menjalankan
 
-```bash
-go build -o agent .
-./agent                       # menulis config.json default (mode SIMULATOR) lalu jalan
-open http://127.0.0.1:8765    # UI station: bobot besar, status, tombol Timbang
-```
+1. Salin `WeightbridgeBridge.exe` ke folder mana pun (mis. `C:\Weightbridge\`).
+2. Jalankan dengan klik dua kali. Berkas `weightbridge.config.json` dan `weightbridge.log`
+   dibuat otomatis di folder yang sama — jadi aplikasi ini **portable**, bisa dipindah
+   dengan menyalin foldernya.
+3. Tab **Pengaturan** → pilih **Port** (mis. `COM3`), **Baud** sesuai indikator
+   (9600/19200/38400), lalu **Simpan & Terapkan**.
+4. Tab **Status** akan menampilkan `TERHUBUNG` dan angka berat bergerak.
+5. Aplikasi web membaca: `http://127.0.0.1:17777/api/weight`
 
-Dengan indikator sungguhan:
+Tanpa indikator terpasang? Buka tab **Simulator**, centang *Simulator aktif*, lalu
+**Terapkan simulator** — angka akan bergerak seperti proses menimbang sungguhan.
 
-```bash
-./agent -print-default-config > config.json
-# ubah: source.type = "serial", source.serial.port = "COM3", baud/data/parity/stop sesuai manual
-./agent -config config.json
-curl -s 127.0.0.1:8765/health          # port_open, frame terakhir, protokol
-curl -s 127.0.0.1:8765/frames?limit=5  # frame mentah: pakai ini untuk memastikan profil cocok
-```
+---
 
-## Cara web app membacanya
+## 3. Fitur yang diminta, dan di mana letaknya
 
-Dua panggilan saja: satu untuk angka yang bergerak, satu untuk angka yang dibayar.
-
-```ts
-// bobot live: Server-Sent Events, ~10 Hz, tanpa library
-const stream = new EventSource('http://127.0.0.1:8765/live');
-stream.addEventListener('frame', (ev) => {
-  const f = JSON.parse(ev.data);          // { weight_grams, unit, stable, motion, raw, ... }
-  display(f.weight_grams / 1000);
-});
-
-// satu angka untuk satu tiket: agent yang memutuskan "stabil", bukan browser
-const res = await fetch('http://127.0.0.1:8765/capture', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }) },
-  body: JSON.stringify({ request_id: crypto.randomUUID() })
-});
-const ticket = await res.json();          // { capture_id, weight_grams, raw, device_ts_ms, ... }
-```
-
-`request_id` adalah idempotency key: kirim ulang seribu kali, tetap satu capture. Berat yang sama di
-dalam `capture.lock_seconds` juga mengembalikan capture yang sama, jadi double-click atau dua tab
-tidak bisa membuat dua tiket untuk satu truk.
-
-`weight_grams` selalu **integer gram**, tidak pernah float: angka ini berakhir di faktur.
-
-## Protokol: universal karena data, bukan kode
-
-Satu mesin baru = satu blok di `config.json`. Dua cara membaca frame:
-
-- `parse.type = "regex"` — named groups, untuk ASCII ber-delimiter (mayoritas indikator).
-- `parse.type = "offset"` — posisi byte tetap, untuk terminal yang mengalirkan 6 digit tanpa pemisah.
-
-Preset siap pakai:
-
-```bash
-./agent -list-protocols                          # toledo_continuous, generic_ascii, generic_offset
-./agent -print-protocol toledo_continuous        # JSON yang bisa langsung ditempel ke config.protocol
-```
-
-**Preset adalah titik awal, bukan kebenaran.** Manual indikator Anda yang berwenang. Cara memastikan:
-buka `GET /frames` pada mesin nyata, lihat byte aslinya, lalu sesuaikan `regex`/`offset`, `decimals`,
-dan `stable_true_regex`. Tiga hal yang paling sering salah:
-
-1. `decimals` — Toledo Continuous mengirim 6 digit **tanpa titik desimal**; salah set berarti 12.340 kg
-   terbaca 1.234 kg.
-2. `unit_group` yang menangkap `k`, bukan `kg` (agent memperluas satu huruf menjadi `kg`/`g`/`t`/`lb`).
-3. `stability.mode` — `hardware` hanya untuk profil yang punya bit stable/motion. Config **menolak**
-   kombinasi yang salah, karena kalau tidak setiap capture akan gagal `MOTION_NOT_STABLE`.
-
-## Konfigurasi
-
-| Bagian | Isi |
+| Permintaan | Wujudnya di program |
 |---|---|
-| `station_code`, `station_name`, `remarks` | identitas stasiun, ikut di setiap frame |
-| `listen.host`/`port` | default `127.0.0.1:8765` |
-| `listen.allow_lan_read` | `true` = komputer lain di LAN boleh **membaca** |
-| `listen.allow_remote_control` | tare/zero dari mesin lain; **wajib** ada password |
-| `listen.allowed_origins` | daftar origin browser yang boleh menulis; `["*"]` untuk bebas |
-| `source.type` | `serial` atau `sim` |
-| `source.serial` | port, baud, data_bits, parity, stop_bits, read_timeout_ms, reconnect_ms |
-| `source.sim` | tick_ms, start_grams, sweep_grams, start_unstable_ms |
-| `protocol.*` | framing + parse + decimals/unit/multiplier/checksum + sim + commands |
-| `stability.*` | `mode` (hardware/software), window_ms, tolerance_grams, min_frames, min/max_weight_grams |
-| `capture.*` | timeout_ms, lock_seconds, require_stable, allow_simulated, max_weight_grams |
-| `security.config_password_hash` | kosong = terbuka; diisi lewat `-set-password` |
-| `watchdog.*` | enabled, no_frame_seconds, check_interval_seconds, max_reopens, restart_exit_code |
-| `log.*` | level, file (kosong = stdout), ring_frames |
+| **Universal, bisa disetting untuk mesin apa pun** | Semua parameter serial (baud, data bit, parity, stop bit, flow control) + pemotong frame (CR / LF / CRLF / STX…ETX / tanpa pemisah) + **pola regex** untuk mengambil angka. Tidak ada kode khusus per merek; merek yang belum pernah dilihat pun bisa dipakai cukup dengan mengubah pola. |
+| **Ringan & reliable** | ±5 MB `.exe`, tanpa runtime. Satu koneksi serial yang dipakai ulang, log dipotong otomatis, berkas konfigurasi ditulis lewat berkas sementara (tidak rusak bila listrik mati). |
+| **Restart otomatis bila hang** | Tiga lapis: (a) pengawas di dalam pembaca serial membuka ulang port bila tidak ada frame sah selama N detik; (b) supervisor menghidupkan kembali thread yang mati sendiri; (c) opsi menjalankan ulang seluruh proses setelah N kegagalan membuka port (default mati). |
+| **Kata sandi konfigurasi opsional** | Default **tanpa kata sandi**. Bisa dipasang di tab Pengaturan. Setelah dipasang, penyuntingan pengaturan (GUI) dan endpoint tulis (`POST /api/config`, `POST /api/simulator`, `GET /api/config`) menolak tanpa kata sandi. Pembacaan berat tetap terbuka — itu memang gunanya. |
+| **Simulator** | Tab Simulator: target, langkah naik, interval, goncangan, lama tahan, jeda di nol. Menghasilkan siklus nol → naik → stabil → turun, sehingga aplikasi web bisa diuji untuk kasus "belum stabil" dan "stabil". Bisa dinyalakan/dimatikan juga lewat HTTP. Selama simulator aktif, **pembacaan port serial dihentikan** supaya angka tidak bergantian antara berat nyata dan berat buatan. |
+| **Port lokal bisa diatur, akses LAN default mati** | Port default **17777**. Checkbox *Izinkan akses dari LAN* default **tidak dicentang** → server hanya mendengarkan di `127.0.0.1`. Dicentang → `0.0.0.0` dan bisa diakses dari komputer lain di jaringan. |
+| **Sembunyi ke system tray** | Tombol X **menyembunyikan jendela, bukan mematikan program** — pembacaan timbangan berjalan terus. Ikon tray: klik ganda = tampilkan jendela; klik kanan = Tampilkan / Sembunyikan / Buka ulang port & server / Keluar. Bisa juga mulai tanpa jendela (langsung ke tray). |
+| **Tampilan bisa dipilih** | Tema **Gelap** (default) dan **Terang**, bisa diganti dari tombol di kanan atas atau tab Pengaturan. Ukuran huruf dan jarak dibuat agar angka berat terbaca dari jauh. |
 
-Field yang tidak dikenal **ditolak**, bukan diabaikan: typo pada setting serial tidak boleh diam-diam
-kembali ke default.
+---
 
-## API
+## 3b. System tray: menutup jendela ≠ mematikan jembatan
 
-| Endpoint | Arti |
+Ini perilaku yang disengaja, dan sering membingungkan pada awalnya:
+
+- **Tombol X** menyembunyikan jendela ke tray. Program tetap membaca timbangan dan tetap
+  melayani HTTP. Ikon kecil di tray adalah tanda bahwa ia masih hidup.
+- **Klik ganda ikon tray** → jendela muncul kembali.
+- **Klik kanan ikon tray** → menu: *Tampilkan jendela*, *Sembunyikan ke tray*,
+  *Buka ulang port & server*, **Keluar**.
+- **Keluar** di menu tray menghentikan program. Tombol **Keluar** di tab Status melakukan hal
+  yang sama, jadi tidak wajib lewat ikon tray. Kalau Anda memilih *Mulai tanpa jendela*, ikon
+  tray tetap satu-satunya cara membuka pengaturan.
+- Menu tray **langsung bertindak** (tidak menunggu jendela menggambar ulang). Ini penting:
+  jendela yang tersembunyi tidak memanggil pembaruan antarmuka sama sekali, jadi perintah
+  yang menunggu di sana tidak akan pernah dijalankan.
+- Bila penyembunyian jendela **gagal** (mis. jendela tidak ditemukan), program sengaja
+  **tidak** menyembunyikan diri dan menampilkan pesan. Lebih baik tetap terlihat daripada
+  "hilang" tanpa jalan kembali.
+- **Ikon tray hilang / lupa sedang tersembunyi?** Jalankan `.exe` sekali lagi: program kedua
+  tidak dijalankan — jendela program yang sudah berjalan dimunculkan lalu keluar sendiri.
+  Hanya satu salinan yang boleh hidup, supaya tidak ada dua program yang berebut port 17777
+  dan menulis berkas konfigurasi yang sama.
+- Ingin X benar-benar menutup program? Matikan centang
+  *Menutup jendela menyembunyikan ke tray* di tab Pengaturan → Tampilan & system tray.
+
+Fitur tray hanya dibangun untuk Windows (di sistem lain ia akan menyeret GTK/glib yang
+tidak berhubungan dengan program ini). Kalau ikon tray tidak muncul (Windows tanpa shell
+Explorer, atau kebijakan sistem yang memblokir ikon tray), program **tidak** ikut gagal: ia berjalan seperti biasa dan
+menampilkan catatan di tab Status bahwa tray tidak tersedia — dengan konsekuensi menutup
+jendela akan mematikan jembatan.
+
+---
+
+## 3a. Menjalankan otomatis saat Windows menyala
+
+Program ini aplikasi berjendela, jadi cara yang tepat adalah **Task Scheduler** dengan
+pemicu *At log on* — bukan sebagai Windows Service (service tidak punya sesi grafis).
+
+1. Buka **Task Scheduler** → **Create Task**.
+2. Tab *General*: beri nama `Weightbridge Bridge`, pilih **Run only when user is logged on**.
+3. Tab *Triggers*: **New** → *Begin the task*: **At log on**.
+4. Tab *Actions*: **New** → *Start a program* →
+   `C:\Weightbridge\WeightbridgeBridge.exe`, dan isi *Start in* dengan foldernya
+   (`C:\Weightbridge`) supaya `weightbridge.config.json` terbaca.
+5. Tab *Settings*: centang **Restart the task if it fails** (mis. setiap 1 menit).
+6. Simpan. Uji dengan *Run* lalu periksa tab Status setelah login berikutnya.
+
+Alternatif cepat tanpa Task Scheduler: buat *shortcut* `.exe` lalu letakkan di folder
+`shell:startup` (`Win+R` → `shell:startup`).
+
+---
+
+## 4. HTTP API
+
+Semua jawaban JSON. Header CORS sudah dikirim agar bisa dipanggil dari halaman web
+(`Access-Control-Allow-Origin` mengikuti `http.cors_origin`, default `*`).
+
+### `GET /api/weight` — bacaan terakhir
+
+```json
+{
+  "ok": true,
+  "weight": 12.5,
+  "unit": "kg",
+  "stable": true,
+  "raw": "ST,GS,+0012.5 kg",
+  "source": "serial",
+  "at": "2026-12-01T16:42:03.517+07:00",
+  "seq": 4211,
+  "serial_open": true,
+  "last_frame_age_ms": 87
+}
+```
+
+`source` bernilai `serial`, `simulator`, atau `none`. `stable` dihitung dari token
+indikator bila ada, kalau tidak dari lamanya angka bertahan (toleransi + waktu).
+
+### `GET /api/health` — keadaan jembatan
+
+```json
+{
+  "ok": true, "version": "1.0.0", "serial_open": true, "port": "COM3",
+  "parser_ok": true, "frames": 12034, "restarts": 0,
+  "last_frame_age_ms": 87, "uptime_s": 3600,
+  "http_addr": "127.0.0.1:17777", "lan_enabled": false,
+  "source": "serial", "last_error": null
+}
+```
+
+### `GET /api/wait?since=<seq>&timeout_ms=20000` — tunggu bacaan baru
+
+Long-poll: langsung menjawab bila `seq` sudah lebih besar dari `since`, atau menunggu
+sampai ada bacaan baru / waktu habis. Lebih hemat daripada polling cepat.
+
+### `GET /api/config` · `POST /api/config` · `POST /api/simulator`
+
+Perlu `X-Bridge-Password` bila kata sandi dipasang. `GET /api/config` tidak pernah
+menampilkan hash kata sandi (hanya `has_password: true/false`).
+
+```bash
+# nyalakan simulator menuju 25 kg
+curl -s -X POST http://127.0.0.1:17777/api/simulator \
+     -H "X-Bridge-Password: rahasia" \
+     -d '{"enabled": true, "target": 25.0}'
+```
+
+---
+
+## 5. Pola frame (bagian "universal")
+
+Yang diatur hanyalah **regex**. Grup `weight` wajib; grup `stable` dan `unit` opsional.
+
+Contoh frame indikator dan polanya:
+
+```
+ST,GS,+000123.4 kg          →  (?i)(?P<stable>ST|US)\s*,\s*(?:GS|NT)\s*,\s*(?P<weight>[+-]?\d+(?:[.,]\d+)?)\s*(?P<unit>kg|g|t|lb)?
++000123.4\r\n               →  (?P<weight>[+-]?\d+(?:[.,]\d+)?)
+  12.34 kg                 →  (?i)(?P<weight>[+-]?\d+(?:[.,]\d+)?)\s*(?P<unit>kg|g|t|lb)
+ST,  1234kg                 →  (?i)(?P<stable>ST|US)\s*[,\s]\s*(?P<weight>[+-]?\d+(?:[.,]\d+)?)\s*(?P<unit>kg|g|t|lb)?
+```
+
+Catatan penting: pola default mengambil **angka pertama** di frame. Indikator yang
+mengirim pemisah ribuan (`1.234,5`) perlu pola yang lebih spesifik, atau kirim dalam gram
+lalu pakai **Faktor** `0,001` untuk dikonversi ke kilogram.
+
+Satuan yang dikirim indikator tidak mengubah angka; kalau indikator mengirim gram dan
+aplikasi memakai kilogram, isi **Faktor** = `0,001`.
+
+---
+
+## 6. Berkas konfigurasi
+
+`weightbridge.config.json`, di samping `.exe`. Bisa disunting manual saat program mati.
+
+```json
+{
+  "serial":   { "port": "COM3", "baud_rate": 9600, "data_bits": 8, "parity": "none",
+                "stop_bits": 1, "flow_control": "none", "read_timeout_ms": 200 },
+  "framing":  { "mode": "cr", "max_frame_len": 256, "flush_after_ms": 300 },
+  "parser":   { "pattern": "(?P<weight>[+-]?\\d+(?:[.,]\\d+)?)", "unit": "kg",
+                "multiplier": 1.0, "decimal_separator": ".",
+                "stable_token": "ST", "unstable_token": "US" },
+  "http":     { "lan_enabled": false, "port": 17777, "cors_origin": "*" },
+  "stability":{ "tolerance": 0.05, "hold_ms": 600 },
+  "watchdog": { "no_frame_restart_s": 10, "check_interval_ms": 1000,
+                "restart_process_after_failures": 0 },
+  "simulator":{ "enabled": false, "target": 25.0, "ramp_step": 1.5, "interval_ms": 200,
+                "jitter": 0.02, "hold_ms": 4000, "zero_pause_ms": 3000 },
+  "security": { "password_salt": "", "password_hash": "" },
+  "ui":       { "theme": "gelap", "minimize_to_tray": true, "start_hidden": false }
+}
+```
+
+Nilai yang mustahil dijepit otomatis (mis. baud 1 → 300), jadi salah ketik tidak membuat
+program gagal start.
+
+Setiap penyimpanan menulis ke berkas sementara lalu menggantinya, dan versi sebelumnya
+disimpan sebagai `weightbridge.config.json.bak`. Jadi bila ada pengaturan yang salah, versi
+lama masih bisa dipulihkan dengan menyalin berkas `.bak` itu.
+
+---
+
+## 7. Keamanan — apa yang dijaga dan apa yang tidak
+
+Dijaga:
+
+- Akses jaringan **mati secara default** (bind `127.0.0.1`).
+- Kata sandi konfigurasi disimpan sebagai SHA-256 bersalt dengan 20.000 putaran; kata
+  sandi asli tidak pernah ditulis ke disk dan tidak pernah dikirim lewat HTTP.
+- Endpoint tulis menolak tanpa kata sandi bila kata sandi dipasang.
+- `GET /api/config` tidak membocorkan hash.
+
+Tidak dijaga (sadar, bukan kelalaian):
+
+- **Pembacaan berat terbuka** bagi siapa pun yang bisa menjangkau port. Kalau LAN
+  diaktifkan, siapa pun di jaringan itu bisa membaca angka timbangan.
+- Kata sandi ini mencegah **iseng dan salah klik**, bukan melindungi dari orang yang punya
+  akses fisik/administrator ke komputer. Berkas konfigurasi bisa dihapus untuk mereset.
+- Tidak ada HTTPS. Untuk jaringan yang tidak dipercaya, tempatkan di belakang reverse
+  proxy atau jangan aktifkan LAN.
+
+---
+
+## 8. Membangun dari kode
+
+Butuh Rust (stable) ≥ 1.80.
+
+**Di Windows** (menghasilkan `.exe` native):
+
+```powershell
+cargo build --release
+# hasil: target\release\WeightbridgeBridge.exe
+```
+
+**Cross-compile dari Linux** (menghasilkan `.exe` Windows):
+
+```bash
+rustup target add x86_64-pc-windows-gnu
+sudo apt install mingw-w64            # penyedia linker
+./build-windows.sh                    # hasil: dist/WeightbridgeBridge.exe
+```
+
+**Menjalankan uji** (tidak butuh jendela maupun port serial, aman di mesin mana pun):
+
+```bash
+cargo test -p weighbridge-core
+```
+
+54 uji (52 unit + 2 end-to-end) mencakup: pemotongan frame (CR/LF/CRLF/STX/tanpa pemisah),
+ekstraksi angka dari berbagai bentuk frame, konversi satuan, penilaian stabil, hashing kata
+sandi, penjepitan nilai konfigurasi, endpoint HTTP (termasuk penolakan tanpa kata sandi),
+siklus simulator, pengawas yang menghidupkan kembali pekerja, serta rantai penuh
+konfigurasi → mesin → simulator → HTTP lewat socket sungguhan (`core/tests/e2e.rs`).
+
+---
+
+## 9. Susunan kode
+
+```
+core/            pustaka inti, tanpa GUI — inilah yang diuji
+  config.rs        struktur konfigurasi, default, validasi, kata sandi
+  parser.rs        pemotong frame + pengambil angka (regex)
+  stability.rs     penilai "stabil"
+  serial_worker.rs buka/baca/buka-ulang port serial
+  simulator.rs     siklus menimbang buatan
+  http_api.rs      server HTTP + CORS + kata sandi
+  engine.rs        supervisor: menerapkan konfigurasi, menghidupkan pekerja
+  state.rs         keadaan bersama (bacaan terakhir, penghitung, error)
+  logging.rs       log berkas + ringkasan di memori
+app/             GUI (eframe/egui)
+  main.rs          layar Status / Pengaturan / Simulator / Log
+  theme.rs         palet gelap-terang, ukuran huruf, potongan tampilan (kartu, pil, tab)
+  tray.rs          ikon system tray + menu, plus ikon jendela (digambar sebagai piksel)
+test-client.html halaman uji: menampilkan berat + tombol simulator
+```
+
+---
+
+## 10. Kalau ada masalah
+
+| Gejala | Yang diperiksa |
 |---|---|
-| `GET /` | UI station sederhana (bobot, stabilitas, tombol timbang/tare/zero) |
-| `GET /health` | status, umur frame, hitungan frame ok/rusak, watchdog, protokol, password aktif? |
-| `GET /current` | frame terakhir (atau `null`) |
-| `GET /live` | **SSE** push tiap frame |
-| `GET /frames?since=&limit=` | ring buffer untuk diagnosa kabel |
-| `POST /capture` | `{request_id}` → satu capture stabil (idempoten) |
-| `POST /control` | `{command:"tare"\|"zero"\|"clear"}` — byte-nya dari `protocol.commands` |
-| `GET /config` | config aktif (hash password disensor) + daftar preset |
-| `PUT /config` | ganti config; semua live kecuali host/port |
-| `POST /session` | `{password}` → token untuk endpoint tulis |
-| `POST /session/password` | buat/ganti password (dari loopback bila belum ada) |
-| `DELETE /session/password` | hapus password → semua terbuka lagi |
-| `GET/POST /test/*` | `state`, `weight`, `stable`, `sweep`, `mute` — hanya saat source = sim |
+| `TIDAK ADA DATA`, port tidak terbuka | Port salah / dipakai program lain (tutup HyperTerminal, PuTTY, software timbangan lama). Pesan error tampil di tab Status. |
+| Terbuka tetapi angka tidak muncul | Baud/parity salah, atau **pemotong frame** tidak cocok. Coba mode `any` lalu lihat `raw` di tab Status untuk melihat apa yang sebenarnya dikirim indikator. |
+| Angka muncul tapi `raw` aneh | Pola regex terlalu longgar/ketat. Lihat `raw`, susun pola berdasarkan bentuk frame yang nyata. |
+| Berat selalu 0 | `multiplier` atau satuan tidak sesuai; atau indikator mengirim `g` sementara aplikasi mengharapkan `kg`. |
+| Website tidak bisa mengakses | Jika halaman web ada di komputer lain: aktifkan *Izinkan akses dari LAN* dan buka port 17777 di Windows Firewall. |
+| Kadang putus sendiri | Normal bila kabel longgar: pengawas akan membuka ulang port. Lihat penghitung **buka ulang** di tab Status. |
+| Jendela "hilang" setelah ditutup | Itu perilakunya: ia pindah ke tray. Klik ganda ikon tray, atau pakai menu *Tampilkan jendela*. |
+| Ikon tray tidak muncul | Tray butuh shell Explorer. Cek tab Status — bila ada catatan "system tray tidak tersedia", tutup jendela akan mematikan jembatan (matikan opsi tray agar tidak mengira-ngira). |
 
-Kode penolakan yang perlu dikenali web app: `NO_FRAMES`, `MOTION_NOT_STABLE`, `WEIGHT_OUT_OF_RANGE`,
-`DEVICE_OVERLOAD`, `SIMULATED_SOURCE`, `AUTH_REQUIRED`, `LOOPBACK_ONLY`, `COMMAND_NOT_CONFIGURED`.
+Log lengkap: `weightbridge.log` di samping `.exe`, atau tab **Log**.
 
-## Keamanan: terbuka dulu, terkunci kalau Anda mau
+---
 
-- **Default tanpa password.** Membaca bobot memang terbuka — layar mana pun di station itu boleh
-  menampilkannya. Yang dikunci saat password dipasang adalah **tulisan**: config, tare, zero, capture.
-- `agent -set-password 'rahasia-panjang'` (minimal 8 karakter, PBKDF2-SHA256 210k iterasi) atau
-  `POST /session/password`. Hapus lagi dengan `-clear-password`.
-- `listen.allow_remote_control` **ditolak** oleh config bila belum ada password.
-- Origin browser diperiksa pada setiap request tulis, supaya halaman asing di browser operator tidak
-  bisa mengosongkan timbangan.
-- Tanpa TLS (loopback). Kalau harus lintas mesin, taruh di belakang reverse proxy TLS dan batasi
-  firewall ke subnet station.
+## 11. Yang diperbaiki di versi ini (perlu diuji ulang)
 
-## Operasi
-
-```bash
-# systemd (Linux)
-sudo cp deploy/weighbridge-agent.service /etc/systemd/system/
-sudo systemctl enable --now weighbridge-agent
-journalctl -u weighbridge-agent -f
-```
-
-Windows (umum di PC jembatan): lihat `deploy/windows-service.md` (nssm, restart otomatis).
-
-**Watchdog** (requirement "restart kalau hang") bekerja dua lapis:
-
-1. Port terbuka tapi tidak ada frame selama `watchdog.no_frame_seconds` → port ditutup dan dibuka lagi.
-2. Tetap bisu setelah `max_reopens` percobaan → proses **exit** dengan `restart_exit_code`, dan
-   supervisor (systemd/nssm) menyalakan proses baru. Service manager adalah lapisan yang benar untuk
-   proses yang macet, bukan sebuah goroutine di dalamnya.
-
-### Kode keluar (bagian dari kontrak dengan supervisor)
-
-| Kode | Arti | Tindakan |
-|---|---|---|
-| `0` | berhenti karena diminta (SIGTERM/SIGINT) | tidak perlu apa-apa |
-| `2` | garis tetap bisu setelah semua reopen (`watchdog.restart_exit_code`) | supervisor menyalakan proses bersih; kalau berulang, periksa kabel/port |
-| `3` | listener HTTP gagal bind — biasanya **salinan agent kedua** sudah memegang port itu | hentikan yang lain; satu stasiun hanya boleh punya satu agent |
-
-Membedakan ketiganya penting: `systemctl status` yang hanya says "failed" tidak memberi tahu apakah
-yang salah kabel, port, atau dua proses.
-
-## Uji tanpa indikator
-
-```bash
-curl -X POST 127.0.0.1:8765/test/weight -d '{"kilograms":12.45}' -H 'Content-Type: application/json'
-curl -X POST 127.0.0.1:8765/test/stable -d '{"stable":true}'       -H 'Content-Type: application/json'
-curl -X POST 127.0.0.1:8765/test/sweep  -d '{"grams":500}'         -H 'Content-Type: application/json'
-curl -X POST 127.0.0.1:8765/test/mute   -d '{"seconds":30}'        -H 'Content-Type: application/json'
-curl -s 127.0.0.1:8765/test/state
-```
-
-Simulator mengirim **byte protokol asli**, jadi profilnya ikut teruji.
-`mute` = kabel dicabut: frame berhenti, status jadi `degraded`, watchdog mencatat reopen.
-Capture dari simulator ditolak kecuali `capture.allow_simulated: true`, supaya simulasi tidak pernah
-menjadi tiket nyata.
-
-## Batasan yang disengaja
-
-- **Push satu arah (SSE), bukan WebSocket.** Bobot hanya keluar; kanal dua arah berarti mesin yang
-  tidak dipakai.
-- **Tidak ada TLS, tidak ada user management.** Satu password untuk menulis, bukan sistem akun.
-- **Satu indikator per agent.** Dua jembatan = dua agent (atau satu `station_code` per agent).
-- **Preset protokol harus diverifikasi** ke mesin nyata lewat `/frames` sebelum dipercaya.
-
-## Lisensi
-
-Belum ditentukan.
+| Perbaikan | Yang dulu terjadi |
+|---|---|
+| **Menu tray langsung bertindak** | Menu tray dulu hanya mengantre perintah ke pembaruan antarmuka. Begitu jendela disembunyikan, pembaruan itu berhenti — sehingga *Tampilkan jendela* tidak mengembalikan jendela dan *Keluar* tidak menutup program. Sekarang tray memanggil Windows langsung dari thread-nya sendiri. |
+| **Tombol Keluar di tab Status** | Jalan keluar kedua yang tidak bergantung pada ikon tray. |
+| **Klik `.exe` saat program sudah hidup** | Dulu menjalankan salinan kedua yang berebut port 17777 dan menulis konfigurasi yang sama. Sekarang jendela yang sudah ada dimunculkan, salinan kedua tidak dijalankan. |
+| **Menyimpan konfigurasi kedua kali di Windows** | Dulu gagal: `rename` di Windows menolak menimpa berkas. Sekarang berkas lama dipindah ke `.bak`. Rotasi log punya masalah yang sama dan ikut diperbaiki. |
+| **`/api/wait` tidak lagi mengunci server** | Dulu semua permintaan dilayani satu thread; satu klien yang menunggu 120 detik membuat permintaan lain (termasuk polling berat) ikut menggantung. Sekarang tiap permintaan punya thread sendiri (maksimal 32 bersamaan). |
+| **Bacaan cepat tidak lagi tertahan** | Dulu ada jeda 250 ms setelah setiap pembacaan, sehingga indikator yang mengirim cepat tertahan dan waktu "stabil" meleset. Jeda hanya dipakai saat tidak ada data. |
+| **Pola regex salah tidak lagi berputar** | Dulu pembaca serial dihidupkan ulang terus-menerus saat pola tidak sah (log banjir, penghitung "buka ulang" naik). Sekarang berhenti sekali dan menunggu pola diperbaiki. |
+| **Simulator dan port serial tidak berebut** | Selama simulator aktif, port serial berhenti dibaca, supaya angka tidak bergantian antara berat nyata dan berat buatan. |
+| **Server HTTP pulih sendiri** | Bila port sempat dipakai program lain, server dicoba dinyalakan lagi (dengan jeda), bukan mati sampai program dijalankan ulang. |

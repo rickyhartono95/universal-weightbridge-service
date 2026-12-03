@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Uji Weightbridge Bridge</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; padding: 24px;
+         background: #0f172a; color: #e2e8f0; display: flex; justify-content: center; }
+  .wrap { width: min(760px, 100%); }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
+  .sub { color: #94a3b8; font-size: 13px; margin-bottom: 20px; }
+  .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  .weight { font-variant-numeric: tabular-nums; font-size: 72px; font-weight: 700; line-height: 1;
+            font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+  .row { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .unit { font-size: 24px; color: #94a3b8; }
+  .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+  .ok { background: #14532d; color: #86efac; }
+  .warn { background: #422006; color: #fcd34d; }
+  .bad { background: #450a0a; color: #fca5a5; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+  .kv { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 10px 12px; }
+  .kv .k { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #64748b; }
+  .kv .v { font-size: 14px; font-family: ui-monospace, monospace; margin-top: 2px; word-break: break-all; }
+  label { font-size: 13px; color: #94a3b8; display: block; margin-bottom: 4px; }
+  input { background: #0f172a; border: 1px solid #334155; color: #e2e8f0; border-radius: 8px;
+          padding: 8px 10px; font-size: 14px; width: 100%; box-sizing: border-box; }
+  button { background: #2563eb; color: #fff; border: 0; border-radius: 8px; padding: 9px 14px;
+           font-size: 14px; font-weight: 600; cursor: pointer; }
+  button.ghost { background: #334155; }
+  button:hover { filter: brightness(1.1); }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  code { background: #0f172a; padding: 2px 6px; border-radius: 6px; font-size: 12px; }
+  .err { color: #fca5a5; font-size: 13px; margin-top: 8px; min-height: 18px; }
+  pre { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 12px;
+        font-size: 12px; overflow: auto; max-height: 180px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Uji Weightbridge Bridge</h1>
+  <div class="sub">Halaman ini berbicara langsung ke program jembatan timbangan lewat HTTP lokal.</div>
+
+  <div class="card">
+    <div class="row">
+      <div class="weight" id="weight">—</div>
+      <div class="unit" id="unit">kg</div>
+      <div><span class="badge warn" id="stable">menunggu</span></div>
+    </div>
+    <div class="err" id="err"></div>
+    <div class="grid" style="margin-top:16px">
+      <div class="kv"><div class="k">sumber</div><div class="v" id="source">—</div></div>
+      <div class="kv"><div class="k">serial</div><div class="v" id="serial">—</div></div>
+      <div class="kv"><div class="k">port</div><div class="v" id="port">—</div></div>
+      <div class="kv"><div class="k">frame terakhir</div><div class="v" id="age">—</div></div>
+    </div>
+    <div style="margin-top:12px">
+      <div class="k" style="font-size:11px;color:#64748b;text-transform:uppercase">frame mentah</div>
+      <pre id="raw">—</pre>
+    </div>
+  </div>
+
+  <div class="card">
+    <label>Alamat jembatan</label>
+    <input id="base" value="http://127.0.0.1:17777">
+    <div class="actions">
+      <button onclick="sim(true)">Nyalakan simulator (25 kg)</button>
+      <button class="ghost" onclick="sim(false)">Matikan simulator</button>
+      <button class="ghost" onclick="probe()">Uji /api/health</button>
+    </div>
+    <div style="margin-top:12px">
+      <label>Kata sandi konfigurasi (hanya bila dipasang)</label>
+      <input id="pw" type="password" placeholder="kosongkan bila tidak ada">
+    </div>
+    <div class="err" id="actionErr"></div>
+    <pre id="health">—</pre>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const base = () => $('base').value.replace(/\/+$/, '');
+const pw = () => $('pw').value;
+
+async function tick() {
+  try {
+    const res = await fetch(base() + '/api/weight', { cache: 'no-store' });
+    const d = await res.json();
+    $('weight').textContent = Number(d.weight).toFixed(3);
+    $('unit').textContent = d.unit || 'kg';
+    $('source').textContent = d.source;
+    $('serial').textContent = d.serial_open ? 'terbuka' : 'tertutup';
+    $('age').textContent = d.last_frame_age_ms == null ? '—' : d.last_frame_age_ms + ' ms';
+    const stable = $('stable');
+    stable.textContent = d.stable ? 'STABIL' : 'BELUM STABIL';
+    stable.className = 'badge ' + (d.stable ? 'ok' : 'warn');
+    $('raw').textContent = d.raw || '—';
+    $('err').textContent = '';
+  } catch (e) {
+    $('err').textContent = 'Tidak bisa menghubungi ' + base() + ' — apakah program jembatan sudah berjalan?';
+    $('stable').textContent = 'terputus';
+    $('stable').className = 'badge bad';
+  }
+}
+
+async function tickHealth() {
+  try {
+    const res = await fetch(base() + '/api/health', { cache: 'no-store' });
+    const d = await res.json();
+    $('port').textContent = d.port || '—';
+  } catch { /* diabaikan: tick() sudah melaporkan */ }
+}
+
+async function sim(on) {
+  $('actionErr').textContent = '';
+  try {
+    const res = await fetch(base() + '/api/simulator', {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' },
+                             pw() ? { 'X-Bridge-Password': pw() } : {}),
+      body: JSON.stringify({ enabled: on, target: 25.0 })
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    $('actionErr').textContent = on ? 'Simulator dinyalakan.' : 'Simulator dimatikan.';
+    $('actionErr').style.color = '#86efac';
+  } catch (e) {
+    $('actionErr').textContent = 'Gagal: ' + e.message + (pw() ? '' : ' (mungkin perlu kata sandi)');
+    $('actionErr').style.color = '#fca5a5';
+  }
+}
+
+async function probe() {
+  try {
+    const res = await fetch(base() + '/api/health', { cache: 'no-store' });
+    $('health').textContent = JSON.stringify(await res.json(), null, 2);
+  } catch (e) {
+    $('health').textContent = 'gagal: ' + e.message;
+  }
+}
+
+tick();
+tickHealth();
+setInterval(tick, 300);
+setInterval(tickHealth, 2000);
+</script>
+</body>
+</html>

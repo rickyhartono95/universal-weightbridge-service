@@ -1,12 +1,5 @@
-# the built binary
-/agent
-/agent.exe
-/weighbridge-agent
-
-# a real station config: it names a COM port, and it may hold a password hash
-/config.json
-
-# runtime leftovers
+target/
+dist/
 *.log
-*.testbak
-.DS_Store
+weightbridge.config.json
+*.tmp
