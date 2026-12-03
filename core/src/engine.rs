@@ -91,7 +91,9 @@ impl Engine {
             Ok(cfg) => cfg,
             Err(err) => {
                 logger.error(format!("{err} — using default settings"));
-                Config::default().normalized()
+                Config::default()
+                    .normalized()
+                    .with_stored_security(&config_path)
             }
         };
         logger.info(format!(

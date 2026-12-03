@@ -39,7 +39,8 @@ menghentikan timbangan.
 1. Salin `WeightbridgeBridge.exe` ke folder mana pun (mis. `C:\Weightbridge\`).
 2. Jalankan dengan klik dua kali. Berkas `weightbridge.config.json` dan `weightbridge.log`
    dibuat otomatis di folder yang sama — jadi aplikasi ini **portable**, bisa dipindah
-   dengan menyalin foldernya.
+   dengan menyalin foldernya. Kata sandi admin, bila dipasang, tinggal di
+   `weightbridge.security.json` di folder yang sama.
 3. Tab **Pengaturan** → pilih **Port** (mis. `COM3`), **Baud** sesuai indikator
    (9600/19200/38400), lalu **Simpan & Terapkan**.
 4. Tab **Status** akan menampilkan `TERHUBUNG` dan angka berat bergerak.
@@ -221,6 +222,11 @@ aplikasi memakai kilogram, isi **Faktor** = `0,001`.
 Nilai yang mustahil dijepit otomatis (mis. baud 1 → 300), jadi salah ketik tidak membuat
 program gagal start.
 
+Blok `security` di berkas itu selalu kosong. Kata sandi admin disimpan terpisah di
+`weightbridge.security.json`, supaya menghapus `weightbridge.config.json` tidak membuka
+panel admin. Konfigurasi lama yang masih membawa hash di dalam JSON-nya dipindahkan
+otomatis saat pertama kali dibaca.
+
 Setiap penyimpanan menulis ke berkas sementara lalu menggantinya, dan versi sebelumnya
 disimpan sebagai `weightbridge.config.json.bak`. Jadi bila ada pengaturan yang salah, versi
 lama masih bisa dipulihkan dengan menyalin berkas `.bak` itu.
@@ -234,6 +240,9 @@ Dijaga:
 - Akses jaringan **mati secara default** (bind `127.0.0.1`).
 - Kata sandi konfigurasi disimpan sebagai SHA-256 bersalt dengan 20.000 putaran; kata
   sandi asli tidak pernah ditulis ke disk dan tidak pernah dikirim lewat HTTP.
+- Kata sandi berada di `weightbridge.security.json`, bukan di konfigurasi. Mengatur ulang
+  tanpa masuk panel admin dilakukan dengan menghapus **kedua** berkas itu saat program
+  mati: konfigurasi kembali ke default dan kata sandi hilang.
 - Endpoint tulis menolak tanpa kata sandi bila kata sandi dipasang.
 - `GET /api/config` tidak membocorkan hash.
 
@@ -242,7 +251,8 @@ Tidak dijaga (sadar, bukan kelalaian):
 - **Pembacaan berat terbuka** bagi siapa pun yang bisa menjangkau port. Kalau LAN
   diaktifkan, siapa pun di jaringan itu bisa membaca angka timbangan.
 - Kata sandi ini mencegah **iseng dan salah klik**, bukan melindungi dari orang yang punya
-  akses fisik/administrator ke komputer. Berkas konfigurasi bisa dihapus untuk mereset.
+  akses fisik/administrator ke komputer. Siapa pun yang bisa menghapus
+  `weightbridge.security.json` bisa membuka panel admin.
 - Tidak ada HTTPS. Untuk jaringan yang tidak dipercaya, tempatkan di belakang reverse
   proxy atau jangan aktifkan LAN.
 

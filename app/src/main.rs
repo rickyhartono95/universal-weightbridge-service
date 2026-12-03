@@ -988,7 +988,7 @@ impl App {
                     ui,
                     &p,
                     if self.config.security.has_password() {
-                        "A password is set. Leave both fields empty and save to remove it."
+                        "A password is set. It lives in weightbridge.security.json, so deleting the configuration keeps it. Leave both fields empty and save to remove it."
                     } else {
                         "No password yet — anyone at this computer can open the admin panel."
                     },

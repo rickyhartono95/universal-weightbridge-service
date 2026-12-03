@@ -292,6 +292,33 @@ impl SecurityConfig {
         self.password_salt.clear();
         self.password_hash.clear();
     }
+
+    /// Kata sandi disimpan di berkasnya sendiri, bukan di dalam konfigurasi:
+    /// menghapus `weightbridge.config.json` tidak boleh membuka panel admin.
+    pub fn load(path: &Path) -> Result<Option<Self>, String> {
+        match std::fs::read_to_string(path) {
+            Ok(raw) => serde_json::from_str(&raw).map(Some).map_err(|e| {
+                format!("cannot read the password file ({}): {e}", path.display())
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot open the password file: {e}")),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if !self.has_password() {
+            // Tanpa kata sandi tidak ada yang perlu disimpan; berkas lama dihapus
+            // supaya "hapus kata sandi" benar-benar berlaku.
+            return match std::fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("could not remove the password file: {e}")),
+            };
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("cannot serialise the password: {e}"))?;
+        std::fs::write(path, json).map_err(|e| format!("could not write the password file: {e}"))
+    }
 }
 
 // ─────────────────────────────────────────────────────────── tampilan
@@ -345,17 +372,44 @@ impl Config {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        match std::fs::read_to_string(path) {
+        let cfg = match std::fs::read_to_string(path) {
             Ok(raw) => serde_json::from_str(&raw)
                 .map(|c: Config| c.normalized())
-                .map_err(|e| format!("cannot read the configuration ({}): {e}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default().normalized()),
-            Err(e) => Err(format!("cannot open the configuration: {e}")),
+                .map_err(|e| format!("cannot read the configuration ({}): {e}", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default().normalized(),
+            Err(e) => return Err(format!("cannot open the configuration: {e}")),
+        };
+        Ok(cfg.with_stored_security(path))
+    }
+
+    /// Berkas kata sandi admin, di samping konfigurasi.
+    pub fn security_path(path: &Path) -> PathBuf {
+        path.with_file_name("weightbridge.security.json")
+    }
+
+    /// Ambil kata sandi dari berkas terpisah. Konfigurasi lama yang masih menyimpan
+    /// hash di dalam JSON-nya dipindahkan sekali ke berkas itu.
+    pub fn with_stored_security(mut self, path: &Path) -> Self {
+        let sec_path = Self::security_path(path);
+        match SecurityConfig::load(&sec_path) {
+            Ok(Some(sec)) => self.security = sec,
+            Ok(None) if self.security.has_password() => {
+                let _ = self.security.save(&sec_path);
+            }
+            _ => {}
         }
+        self
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        let json = serde_json::to_string_pretty(&self.clone().normalized())
+        // Kata sandi ditulis ke berkasnya sendiri lebih dulu, lalu konfigurasi
+        // disimpan tanpa hash supaya tidak ada dua sumber kebenaran.
+        self.security.save(&Self::security_path(path))?;
+
+        let mut tersimpan = self.clone().normalized();
+        tersimpan.security = SecurityConfig::default();
+
+        let json = serde_json::to_string_pretty(&tersimpan)
             .map_err(|e| format!("cannot serialise the configuration: {e}"))?;
         // Tulis ke berkas sementara lalu ganti nama: kalau listrik mati saat menulis,
         // konfigurasi lama tetap utuh.
@@ -464,6 +518,73 @@ mod tests {
         cfg.security.clear_password();
         assert!(!cfg.security.has_password());
         assert!(cfg.security.verify("apa saja"));
+    }
+
+    #[test]
+    fn deleting_the_config_keeps_the_admin_password() {
+        let dir = std::env::temp_dir().join(format!("wb-test-sec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("weightbridge.config.json");
+        let _ = std::fs::remove_file(Config::security_path(&path));
+
+        let mut cfg = Config::default();
+        cfg.security.set_password("rahasia-123");
+        let hash = cfg.security.password_hash.clone();
+        cfg.save(&path).unwrap();
+
+        // Hash tidak ikut ditulis ke JSON konfigurasi.
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains(&hash), "hash tidak boleh ada di konfigurasi");
+        assert!(Config::security_path(&path).exists());
+
+        // Hapus konfigurasi: kata sandi harus tetap berlaku.
+        std::fs::remove_file(&path).unwrap();
+        let back = Config::load(&path).unwrap();
+        assert!(back.security.has_password());
+        assert!(back.security.verify("rahasia-123"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn removing_the_password_deletes_its_file() {
+        let dir = std::env::temp_dir().join(format!("wb-test-pw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cfg.json");
+        let _ = std::fs::remove_file(Config::security_path(&path));
+
+        let mut cfg = Config::default();
+        cfg.security.set_password("abc");
+        cfg.save(&path).unwrap();
+        assert!(Config::security_path(&path).exists());
+
+        cfg.security.clear_password();
+        cfg.save(&path).unwrap();
+        assert!(!Config::security_path(&path).exists());
+        std::fs::remove_file(&path).ok();
+        assert!(!Config::load(&path).unwrap().security.has_password());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn inline_password_moves_to_its_own_file() {
+        let dir = std::env::temp_dir().join(format!("wb-test-mig-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cfg.json");
+        let _ = std::fs::remove_file(Config::security_path(&path));
+
+        let mut cfg = Config::default();
+        cfg.security.set_password("abc");
+        // Berkas lama: hash masih di dalam JSON.
+        std::fs::write(&path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+        assert!(!Config::security_path(&path).exists());
+
+        let back = Config::load(&path).unwrap();
+        assert!(back.security.verify("abc"));
+        assert!(Config::security_path(&path).exists(), "harus dipindahkan");
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
