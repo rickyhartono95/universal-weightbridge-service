@@ -13,6 +13,7 @@ mod tray;
 mod win32;
 
 use eframe::egui;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use theme::Palette;
@@ -61,6 +62,11 @@ struct App {
     first_frame: bool,
     /// Sedang benar-benar ditutup (bukan disembunyikan) — mencegah permintaan tutup berulang.
     closing: bool,
+    /// Dialog konfirmasi sebelum keluar; keluar mematikan jembatan, jadi tidak boleh sekali klik.
+    confirm_quit: bool,
+    /// Riwayat bacaan untuk grafik kecil di tab Status (30 detik terakhir, 5 sampel/detik).
+    history: VecDeque<f32>,
+    last_history_push: Instant,
 }
 
 impl App {
@@ -120,6 +126,9 @@ impl App {
             tray_note,
             first_frame: true,
             closing: false,
+            confirm_quit: false,
+            history: VecDeque::with_capacity(160),
+            last_history_push: Instant::now(),
         }
     }
 
@@ -222,25 +231,200 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.snapshot = self.engine.shared().snapshot();
         self.handle_window_state(ctx);
+        self.handle_shortcuts(ctx);
 
         if self.ports_refreshed.elapsed() > Duration::from_secs(5) {
             self.reload_ports();
         }
+
+        // Riwayat untuk grafik: 5 sampel per detik, cukup untuk 30 detik terakhir.
+        if self.last_history_push.elapsed() >= Duration::from_millis(200) {
+            self.last_history_push = Instant::now();
+            self.history.push_back(self.snapshot.reading.weight as f32);
+            while self.history.len() > 150 {
+                self.history.pop_front();
+            }
+        }
+
         // Jendela ikut hidup walau tidak disentuh, supaya angka bergerak sendiri.
         ctx.request_repaint_after(Duration::from_millis(200));
 
         self.ui_header(ctx);
         self.ui_tabs(ctx);
+        self.ui_status_bar(ctx);
+        if self.tab == Tab::Status {
+            self.ui_status_actions(ctx);
+        }
+        if self.tab == Tab::Pengaturan && !self.locked() {
+            self.ui_settings_bar(ctx);
+        }
 
         let latar = self.palette().bg;
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(latar).inner_margin(egui::Margin::same(16.0)))
+            .frame(egui::Frame::none().fill(latar).inner_margin(egui::Margin {
+                left: 16.0,
+                right: 16.0,
+                top: 10.0,
+                bottom: 8.0,
+            }))
             .show(ctx, |ui| match self.tab {
             Tab::Status => self.ui_status(ui),
             Tab::Pengaturan => self.ui_pengaturan(ui),
             Tab::Simulator => self.ui_simulator(ui),
             Tab::Log => self.ui_log(ui),
         });
+
+        if self.confirm_quit {
+            self.ui_confirm_quit(ctx);
+        }
+    }
+}
+
+impl App {
+    /// Pintasan papan tunjuk: Ctrl+1..4 pindah tab, Ctrl+Q minta keluar (tetap dikonfirmasi).
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        let mut picked = None;
+        ctx.input_mut(|i| {
+            for (key, tab) in [
+                (egui::Key::Num1, Tab::Status),
+                (egui::Key::Num2, Tab::Pengaturan),
+                (egui::Key::Num3, Tab::Simulator),
+                (egui::Key::Num4, Tab::Log),
+            ] {
+                if i.consume_key(egui::Modifiers::CTRL, key) {
+                    picked = Some(tab);
+                }
+            }
+            if i.consume_key(egui::Modifiers::CTRL, egui::Key::Q) {
+                self.confirm_quit = true;
+            }
+        });
+        if let Some(tab) = picked {
+            self.tab = tab;
+        }
+    }
+
+    fn ui_confirm_quit(&mut self, ctx: &egui::Context) {
+        let p = self.palette();
+        let mut quit = false;
+        let mut cancel = false;
+        let shown = egui::Window::new("Keluar dari Weightbridge Bridge?")
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Jembatan timbangan akan berhenti, dan aplikasi web tidak bisa membaca berat lagi.",
+                    )
+                    .size(14.0)
+                    .color(p.text),
+                );
+                ui.add_space(6.0);
+                theme::hint(ui, &p, "Kalau hanya ingin menutup jendela, pakai Sembunyikan ke tray.");
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if theme::secondary_button(ui, &p, "Batal") {
+                        cancel = true;
+                    }
+                    if theme::danger_button(ui, &p, "Keluar sekarang") {
+                        quit = true;
+                    }
+                });
+            });
+
+        if shown.is_none() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if quit {
+            self.confirm_quit = false;
+            self.quit();
+        }
+        if cancel {
+            self.confirm_quit = false;
+        }
+    }
+
+    /// Bilah bawah yang selalu ada: keadaan, port, alamat HTTP, versi, dan tombol keluar.
+    fn ui_status_bar(&mut self, ctx: &egui::Context) {
+        let p = self.palette();
+        let snapshot = self.snapshot.clone();
+
+        egui::TopBottomPanel::bottom("status-bar")
+            .frame(
+                egui::Frame::none()
+                    .fill(p.panel)
+                    .inner_margin(egui::Margin::symmetric(20.0, 8.0)),
+            )
+            .show(ctx, |ui| {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let port = if snapshot.port.is_empty() {
+                        "port —".to_string()
+                    } else {
+                        snapshot.port.clone()
+                    };
+                    let http = if snapshot.http_addr.is_empty() {
+                        "HTTP —".to_string()
+                    } else {
+                        format!("HTTP {}", snapshot.http_addr)
+                    };
+                    theme::hint(ui, &p, &format!("{port}  ·  {http}"));
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("Keluar").size(12.5).color(p.dim),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_text("Hentikan jembatan dan tutup program (Ctrl+Q)")
+                            .clicked()
+                        {
+                            self.confirm_quit = true;
+                        }
+                        theme::hint(
+                            ui,
+                            &p,
+                            &format!(
+                                "v{}  ·  aktif {}",
+                                weighbridge_core::VERSION,
+                                format_duration(snapshot.uptime_s)
+                            ),
+                        );
+                    });
+                });
+            });
+    }
+
+    /// Aksi simpan selalu terlihat di tab Pengaturan, tanpa perlu menggulir ke bawah.
+    fn ui_settings_bar(&mut self, ctx: &egui::Context) {
+        let p = self.palette();
+        egui::TopBottomPanel::bottom("settings-actions")
+            .frame(
+                egui::Frame::none()
+                    .fill(p.panel)
+                    .inner_margin(egui::Margin::symmetric(20.0, 12.0)),
+            )
+            .show(ctx, |ui| {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if theme::primary_button(ui, &p, "Simpan & Terapkan") {
+                        self.commit_pengaturan();
+                    }
+                    if theme::secondary_button(ui, &p, "Batalkan perubahan") {
+                        if let Ok(cfg) = self.engine.config().lock().map(|c| c.clone()) {
+                            self.config = cfg;
+                            self.notice = Some(("Perubahan dibatalkan.".into(), true));
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        theme::hint(ui, &p, "Mengubah port serial akan membuka ulang port.");
+                    });
+                });
+            });
     }
 }
 
@@ -276,24 +460,9 @@ impl App {
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // Keadaan timbangan: yang paling sering dilihat orang di lapangan.
-                        let (teks, warna) = if !snapshot.parser_ok {
-                            ("POLA FRAME SALAH".to_string(), p.err)
-                        } else if snapshot.reading.source == "simulator" {
-                            ("SIMULATOR AKTIF".to_string(), p.warn)
-                        } else if snapshot.serial_open {
-                            (
-                                match snapshot.last_frame_age_ms {
-                                    Some(age) => format!("TERHUBUNG · {} lalu", format_age(age)),
-                                    None => "TERHUBUNG".to_string(),
-                                },
-                                p.ok,
-                            )
-                        } else {
-                            ("MENUNGGU PERANGKAT".to_string(), p.dim)
-                        };
-                        ui.label(egui::RichText::new(teks).size(12.5).strong().color(warna));
-                        let (titik, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                        ui.painter().circle_filled(titik.center(), 4.5, warna);
+                        let (teks, warna) = connection_state(&snapshot, &p);
+                        theme::status_pill(ui, &teks, warna);
+                        ui.add_space(10.0);
 
                         if ui
                             .add(
@@ -306,6 +475,7 @@ impl App {
                                 .stroke(egui::Stroke::new(1.0_f32, p.border))
                                 .rounding(egui::Rounding::same(8.0)),
                             )
+                            .on_hover_text("Ganti antara tema gelap dan terang")
                             .clicked()
                         {
                             self.dark = !self.dark;
@@ -323,6 +493,7 @@ impl App {
                                     .stroke(egui::Stroke::new(1.0_f32, p.border))
                                     .rounding(egui::Rounding::same(8.0)),
                                 )
+                                .on_hover_text("Jendela disembunyikan; pembacaan timbangan tetap berjalan")
                                 .clicked()
                         {
                             self.hide_to_tray();
@@ -368,7 +539,7 @@ impl App {
         };
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.add_space(8.0);
+            ui.add_space(4.0);
 
             // ── kartu bacaan ────────────────────────────────────────────────
             theme::card_full(ui, &p, |ui| {
@@ -380,7 +551,7 @@ impl App {
                             ui.label(
                                 egui::RichText::new(format!("{:>9.3}", snapshot.reading.weight))
                                     .monospace()
-                                    .size(64.0)
+                                    .size(60.0)
                                     .extra_letter_spacing(-1.5)
                                     .strong()
                                     .color(color),
@@ -397,14 +568,23 @@ impl App {
                             };
                             theme::pill(ui, teks, warna, warna.gamma_multiply(0.18));
                             ui.add_space(6.0);
-                            theme::hint(
-                                ui,
-                                &p,
-                                &match snapshot.last_frame_age_ms {
-                                    Some(age) => format!("bacaan {} lalu", format_age(age)),
-                                    None => "belum ada bacaan".to_string(),
-                                },
-                            );
+                            // Satu baris dipakai bergantian: umur bacaan, atau pesan hasil aksi
+                            // supaya kartu tidak bertambah tinggi.
+                            if let Some((msg, ok)) = &self.notice {
+                                let color = if *ok { p.ok } else { p.err };
+                                let teks = trim_for_display(msg, 72);
+                                ui.label(egui::RichText::new(&teks).size(12.5).color(color))
+                                    .on_hover_text(msg);
+                            } else {
+                                theme::hint(
+                                    ui,
+                                    &p,
+                                    &match snapshot.last_frame_age_ms {
+                                        Some(age) => format!("bacaan {} lalu", format_age(age)),
+                                        None => "belum ada bacaan".to_string(),
+                                    },
+                                );
+                            }
                         });
                     });
 
@@ -437,12 +617,16 @@ impl App {
             ui.add_space(12.0);
 
             // ── grid informasi ─────────────────────────────────────────────
+            let sumber = match snapshot.reading.source.as_str() {
+                "" | "none" => "—".to_string(),
+                other => other.to_string(),
+            };
             egui::Grid::new("status-info")
                 .num_columns(3)
-                .spacing([10.0, 10.0])
+                .spacing([10.0, 8.0])
                 .show(ui, |ui| {
                     theme::kv(ui, &p, "port serial", &port_teks, None);
-                    theme::kv(ui, &p, "sumber", &snapshot.reading.source, None);
+                    theme::kv(ui, &p, "sumber", &sumber, None);
                     theme::kv(ui, &p, "alamat http", &http_teks, None);
                     ui.end_row();
 
@@ -481,6 +665,23 @@ impl App {
                     ui.end_row();
                 });
 
+            // ── riwayat bacaan ─────────────────────────────────────────────
+            ui.add_space(12.0);
+            theme::card_full(ui, &p, |ui| {
+                ui.horizontal(|ui| {
+                    theme::label(ui, &p, "riwayat berat · 30 detik terakhir");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        theme::hint(
+                            ui,
+                            &p,
+                            &format!("{:.3} {}", snapshot.reading.weight, snapshot.reading.unit),
+                        );
+                    });
+                });
+                ui.add_space(6.0);
+                self.ui_sparkline(ui, &p);
+            });
+
             if let Some(err) = &snapshot.last_error {
                 ui.add_space(12.0);
                 egui::Frame::none()
@@ -493,49 +694,126 @@ impl App {
                     });
             }
 
-            if let Some(note) = &self.tray_note {
-                ui.add_space(12.0);
-                theme::hint(ui, &p, note);
-            }
-
-            if let Some((msg, ok)) = &self.notice {
-                ui.add_space(12.0);
-                let color = if *ok { p.ok } else { p.err };
-                ui.label(egui::RichText::new(msg).size(13.5).color(color));
-            }
-
-            ui.add_space(16.0);
-            ui.horizontal_wrapped(|ui| {
-                if theme::secondary_button(ui, &p, "Buka ulang port & server") {
-                    self.engine.send(Command::Restart);
-                    self.notice = Some(("Permintaan buka ulang dikirim.".into(), true));
-                }
-                if theme::secondary_button(ui, &p, "Uji endpoint /api/weight") {
-                    let addr = self.snapshot.http_addr.clone();
-                    self.notice = Some(match http_probe(&addr, "/api/weight") {
-                        Ok(body) => (format!("Jawaban server: {}", trim_for_display(&body, 260)), true),
-                        Err(err) => (format!("Uji gagal: {err}"), false),
-                    });
-                }
-                if theme::secondary_button(ui, &p, "Muat ulang dari berkas") {
-                    let path = self.engine.config_path().clone();
-                    match Config::load(&path) {
-                        Ok(cfg) => {
-                            self.config = cfg;
-                            self.notice = Some(("Konfigurasi dibaca ulang dari berkas.".into(), true));
-                        }
-                        Err(err) => self.notice = Some((err, false)),
-                    }
-                }
-                if self.tray.is_some() && theme::secondary_button(ui, &p, "Sembunyikan ke tray") {
-                    self.hide_to_tray();
-                }
-                if theme::secondary_button(ui, &p, "Keluar") {
-                    self.quit();
-                }
-            });
             ui.add_space(8.0);
         });
+    }
+
+    /// Tindakan pemeliharaan tab Status: selalu terlihat di bawah, tidak ikut tergulir,
+    /// dan sekaligus menjadi tempat pesan hasil aksi.
+    fn ui_status_actions(&mut self, ctx: &egui::Context) {
+        let p = self.palette();
+        egui::TopBottomPanel::bottom("status-actions")
+            .frame(
+                egui::Frame::none()
+                    .fill(p.panel)
+                    .inner_margin(egui::Margin::symmetric(20.0, 10.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if theme::secondary_button(ui, &p, "Buka ulang port & server") {
+                        self.engine.send(Command::Restart);
+                        self.notice = Some(("Permintaan buka ulang dikirim.".into(), true));
+                    }
+                    if theme::secondary_button(ui, &p, "Uji endpoint /api/weight") {
+                        let addr = self.snapshot.http_addr.clone();
+                        self.notice = Some(match http_probe(&addr, "/api/weight") {
+                            Ok(body) => (
+                                format!("Jawaban server: {}", trim_for_display(&body, 260)),
+                                true,
+                            ),
+                            Err(err) => (format!("Uji gagal: {err}"), false),
+                        });
+                    }
+                    if theme::secondary_button(ui, &p, "Muat ulang dari berkas") {
+                        let path = self.engine.config_path().clone();
+                        match Config::load(&path) {
+                            Ok(cfg) => {
+                                self.config = cfg;
+                                self.notice = Some((
+                                    "Konfigurasi dibaca ulang dari berkas.".into(),
+                                    true,
+                                ));
+                            }
+                            Err(err) => self.notice = Some((err, false)),
+                        }
+                    }
+                    if self.tray.is_some() && theme::secondary_button(ui, &p, "Sembunyikan ke tray") {
+                        self.hide_to_tray();
+                    }
+                });
+            });
+    }
+
+    /// Grafik garis kecil di tab Status: memperlihatkan apakah angka bergerak atau diam.
+    fn ui_sparkline(&self, ui: &mut egui::Ui, p: &Palette) {
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), 52.0),
+            egui::Sense::hover(),
+        );
+        let painter = ui.painter_at(rect);
+
+        painter.line_segment(
+            [rect.left_bottom(), rect.right_bottom()],
+            egui::Stroke::new(1.0_f32, p.border),
+        );
+
+        if self.history.len() < 2 {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "menunggu bacaan…",
+                egui::FontId::proportional(13.0),
+                p.dim,
+            );
+            return;
+        }
+
+        let min = self.history.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = self.history.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        // Skala minimum 1 unit supaya garis yang hampir datar tidak terlihat seperti derau.
+        let flat = (max - min).abs() < 0.0005;
+        let span = (max - min).max(1.0);
+        let n = self.history.len();
+
+        let points: Vec<egui::Pos2> = self
+            .history
+            .iter()
+            .enumerate()
+            .map(|(i, value)| {
+                let x = rect.left() + rect.width() * (i as f32 / (n - 1) as f32);
+                // Bacaan yang betul-betul diam digambar di tengah, bukan menempel di sumbu.
+                let y = if flat {
+                    rect.center().y
+                } else {
+                    rect.bottom() - 6.0 - ((value - min) / span) * (rect.height() - 12.0)
+                };
+                egui::pos2(x, y)
+            })
+            .collect();
+
+        // Saat bacaan diam, isian di bawah garis hanya akan jadi blok warna besar —
+        // cukup garisnya saja, ditambah keterangan.
+        if !flat {
+            let mut area = points.clone();
+            area.push(egui::pos2(rect.right(), rect.bottom()));
+            area.push(egui::pos2(rect.left(), rect.bottom()));
+            painter.add(egui::Shape::convex_polygon(area, p.accent_soft, egui::Stroke::NONE));
+        }
+        painter.add(egui::Shape::line(points.clone(), egui::Stroke::new(2.0_f32, p.accent)));
+
+        if let Some(last) = points.last() {
+            painter.circle_filled(*last, 4.0, p.accent);
+        }
+
+        if flat {
+            painter.text(
+                egui::pos2(rect.left() + 4.0, rect.top()),
+                egui::Align2::LEFT_TOP,
+                "tidak ada perubahan",
+                egui::FontId::proportional(11.0),
+                p.dim,
+            );
+        }
     }
 
     fn ui_pengaturan(&mut self, ui: &mut egui::Ui) {
@@ -829,33 +1107,25 @@ impl App {
                 ui.label(egui::RichText::new(msg).color(if *ok { p.ok } else { p.err }));
             }
 
-            ui.add_space(16.0);
-            ui.horizontal(|ui| {
-                if theme::primary_button(ui, &p, "Simpan & Terapkan") {
-                    if !self.new_password.is_empty() || !self.password_repeat.is_empty() {
-                        if self.new_password != self.password_repeat {
-                            self.notice = Some(("Kata sandi baru tidak sama saat diulang.".into(), false));
-                        } else {
-                            let baru = self.new_password.clone();
-                            self.config.security.set_password(&baru);
-                            self.new_password.clear();
-                            self.password_repeat.clear();
-                            self.unlocked = true; // yang baru memasang tidak perlu mengetik ulang
-                            self.apply();
-                        }
-                    } else {
-                        self.apply();
-                    }
-                }
-                if theme::secondary_button(ui, &p, "Batalkan perubahan") {
-                    if let Ok(cfg) = self.engine.config().lock().map(|c| c.clone()) {
-                        self.config = cfg;
-                        self.notice = Some(("Perubahan dibatalkan.".into(), true));
-                    }
-                }
-            });
+            // Tombol simpan ada di bilah bawah (ui_settings_bar) supaya selalu terlihat.
             ui.add_space(10.0);
         });
+    }
+
+    /// Simpan pengaturan dari tab Pengaturan, termasuk kata sandi baru bila diisi.
+    fn commit_pengaturan(&mut self) {
+        if !self.new_password.is_empty() || !self.password_repeat.is_empty() {
+            if self.new_password != self.password_repeat {
+                self.notice = Some(("Kata sandi baru tidak sama saat diulang.".into(), false));
+                return;
+            }
+            let baru = self.new_password.clone();
+            self.config.security.set_password(&baru);
+            self.new_password.clear();
+            self.password_repeat.clear();
+            self.unlocked = true; // yang baru memasang tidak perlu mengetik ulang
+        }
+        self.apply();
     }
 
     fn ui_unlock(&mut self, ui: &mut egui::Ui) {
@@ -964,6 +1234,7 @@ impl App {
 
                 ui.add_space(12.0);
                 theme::card_alt(&p).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     theme::label(ui, &p, "bacaan sekarang");
                     let reading = &self.snapshot.reading;
                     ui.horizontal(|ui| {
@@ -998,17 +1269,19 @@ impl App {
     fn ui_log(&mut self, ui: &mut egui::Ui) {
         let p = self.palette();
         let log_path = self.engine.config_path().with_file_name("weightbridge.log");
+        let lines = self.logger.tail(300);
         ui.add_space(8.0);
         theme::card_full(ui, &p, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Log").size(16.0).strong().color(p.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::secondary_button(ui, &p, "Muat ulang") {
-                        self.notice = Some(("Log dimuat ulang dari memori.".into(), true));
-                    }
+                    theme::hint(ui, &p, &format!("{} baris terakhir", lines.len()));
                 });
             });
             theme::hint(ui, &p, &format!("Berkas: {}", log_path.display()));
+            if let Some(note) = &self.tray_note {
+                theme::hint(ui, &p, note);
+            }
             ui.add_space(10.0);
             egui::Frame::none()
                 .fill(p.card_alt)
@@ -1016,22 +1289,34 @@ impl App {
                 .rounding(egui::Rounding::same(10.0))
                 .inner_margin(egui::Margin::same(12.0))
                 .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .max_height(380.0)
-                        .stick_to_bottom(true)
-                        .show(ui, |ui| {
-                            for line in self.logger.tail(300) {
-                                let color = if line.contains("[ERROR]") {
-                                    p.err
-                                } else if line.contains("[WARN]") {
-                                    p.warn
-                                } else {
-                                    p.dim
-                                };
-                                ui.label(egui::RichText::new(line).monospace().size(12.5).color(color));
-                            }
+                    if lines.is_empty() {
+                        ui.add_space(24.0);
+                        ui.vertical_centered(|ui| {
+                            theme::hint(
+                                ui,
+                                &p,
+                                "Belum ada catatan. Aktivitas port serial dan server akan muncul di sini.",
+                            );
                         });
+                        ui.add_space(24.0);
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .max_height(380.0)
+                            .stick_to_bottom(true)
+                            .show(ui, |ui| {
+                                for line in &lines {
+                                    let color = if line.contains("[ERROR]") {
+                                        p.err
+                                    } else if line.contains("[WARN]") {
+                                        p.warn
+                                    } else {
+                                        p.dim
+                                    };
+                                    ui.label(egui::RichText::new(line).monospace().size(12.5).color(color));
+                                }
+                            });
+                    }
                 });
         });
         ui.add_space(10.0);
@@ -1064,6 +1349,25 @@ fn trim_for_display(text: &str, max: usize) -> String {
         text.to_string()
     } else {
         format!("{}…", text.chars().take(max).collect::<String>())
+    }
+}
+
+/// Satu sumber kebenaran untuk label keadaan — dipakai header dan bilah bawah.
+fn connection_state(snapshot: &Snapshot, p: &Palette) -> (String, egui::Color32) {
+    if !snapshot.parser_ok {
+        ("POLA FRAME SALAH".to_string(), p.err)
+    } else if snapshot.reading.source == "simulator" {
+        ("SIMULATOR AKTIF".to_string(), p.warn)
+    } else if snapshot.serial_open {
+        (
+            match snapshot.last_frame_age_ms {
+                Some(age) => format!("TERHUBUNG · {} lalu", format_age(age)),
+                None => "TERHUBUNG".to_string(),
+            },
+            p.ok,
+        )
+    } else {
+        ("MENUNGGU PERANGKAT".to_string(), p.dim)
     }
 }
 

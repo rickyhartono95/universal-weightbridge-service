@@ -16,6 +16,7 @@ pub struct Palette {
     pub text: Color32,
     pub dim: Color32,
     pub accent: Color32,
+    pub accent_soft: Color32,
     pub ok: Color32,
     pub warn: Color32,
     pub err: Color32,
@@ -34,6 +35,7 @@ impl Palette {
             text: Color32::from_rgb(0xe9, 0xee, 0xf6),
             dim: Color32::from_rgb(0x9a, 0xa7, 0xb8),
             accent: Color32::from_rgb(0x3b, 0x82, 0xf6),
+            accent_soft: Color32::from_rgba_unmultiplied(0x3b, 0x82, 0xf6, 0x14),
             ok: Color32::from_rgb(0x22, 0xc5, 0x5e),
             warn: Color32::from_rgb(0xf5, 0x9e, 0x0b),
             err: Color32::from_rgb(0xef, 0x44, 0x44),
@@ -48,8 +50,9 @@ impl Palette {
             card_alt: Color32::from_rgb(0xf7, 0xf9, 0xfc),
             border: Color32::from_rgb(0xd6, 0xdd, 0xe8),
             text: Color32::from_rgb(0x18, 0x20, 0x2d),
-            dim: Color32::from_rgb(0x5b, 0x6a, 0x7e),
-            accent: Color32::from_rgb(0x25, 0x63, 0xeb),
+            dim: Color32::from_rgb(0x4f, 0x5c, 0x6e),
+            accent: Color32::from_rgb(0x1d, 0x4e, 0xd8),
+            accent_soft: Color32::from_rgba_unmultiplied(0x1d, 0x4e, 0xd8, 0x14),
             ok: Color32::from_rgb(0x15, 0x80, 0x3d),
             warn: Color32::from_rgb(0xb4, 0x53, 0x09),
             err: Color32::from_rgb(0xb9, 0x1c, 0x1c),
@@ -191,16 +194,81 @@ fn looks_numeric(value: &str) -> bool {
 }
 
 /// Tombol tab pada bilah atas.
+///
+/// Tab aktif ditandai dua hal sekaligus — latar berwarna dan garis bawah — supaya
+/// penanda posisi tidak bergantung pada warna saja (WCAG 1.4.1).
 pub fn tab(ui: &mut egui::Ui, p: &Palette, active: bool, text: &str) -> bool {
     let label = egui::RichText::new(text)
         .size(14.5)
         .strong()
-        .color(if active { Color32::WHITE } else { p.dim });
-    ui.add(
+        .color(if active { p.text } else { p.dim });
+    let resp = ui.add(
         egui::Button::new(label)
-            .fill(if active { p.accent } else { Color32::TRANSPARENT })
+            .fill(if active { p.accent_soft } else { Color32::TRANSPARENT })
+            .stroke(Stroke::NONE)
+            .rounding(Rounding::same(8.0))
+            .min_size(egui::vec2(0.0, 34.0)),
+    );
+    if active {
+        let r = resp.rect;
+        ui.painter().line_segment(
+            [
+                egui::pos2(r.left() + 10.0, r.bottom() + 4.0),
+                egui::pos2(r.right() - 10.0, r.bottom() + 4.0),
+            ],
+            Stroke::new(3.0_f32, p.accent),
+        );
+    }
+    resp.clicked()
+}
+
+/// Lencana keadaan dengan titik warna dan teks yang menempel — dipakai di header.
+///
+/// Digambar manual, bukan dengan `ui.horizontal`: di dalam layout `right_to_left`
+/// layout anak ikut terbalik dan melebar memenuhi sisa lebar, sehingga lencana
+/// menutupi tombol di sebelahnya.
+pub fn status_pill(ui: &mut egui::Ui, text: &str, color: Color32) {
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        FontId::proportional(12.5),
+        color,
+    );
+    let pad_x = 12.0_f32;
+    let dot = 8.0_f32;
+    let gap = 7.0_f32;
+    let width = pad_x * 2.0 + dot + gap + galley.size().x;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 28.0), egui::Sense::hover());
+
+    let painter = ui.painter();
+    painter.rect_filled(rect, Rounding::same(999.0), color.gamma_multiply(0.14));
+    painter.rect_stroke(
+        rect,
+        Rounding::same(999.0),
+        Stroke::new(1.0_f32, color.gamma_multiply(0.32)),
+    );
+    painter.circle_filled(
+        egui::pos2(rect.left() + pad_x + dot / 2.0, rect.center().y),
+        dot / 2.0,
+        color,
+    );
+    painter.galley(
+        egui::pos2(
+            rect.left() + pad_x + dot + gap,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        color,
+    );
+}
+
+/// Tombol untuk tindakan yang tidak bisa dibatalkan (keluar, hapus).
+pub fn danger_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> bool {
+    ui.add(
+        egui::Button::new(egui::RichText::new(text).strong().color(p.err))
+            .fill(p.err.gamma_multiply(0.12))
+            .stroke(Stroke::new(1.0_f32, p.err.gamma_multiply(0.45)))
             .rounding(Rounding::same(9.0))
-            .min_size(egui::vec2(0.0, 32.0)),
+            .min_size(egui::vec2(0.0, 34.0)),
     )
     .clicked()
 }

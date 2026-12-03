@@ -174,14 +174,14 @@ fn icon_rgba(size: u32) -> (Vec<u8>, u32, u32) {
         for x in 0..size {
             let fx = x as f32 + 0.5;
             let fy = y as f32 + 0.5;
-            // Kotak membulat: sudut dibulatkan dengan uji jarak ke pusat lengkung.
-            let dx = (fx - radius).max(0.0).min((size as f32 - radius) - fx).max(0.0);
-            let dy = (fy - radius).max(0.0).min((size as f32 - radius) - fy).max(0.0);
-            let inside = if dx > 0.0 || dy > 0.0 {
-                (dx * dx + dy * dy).sqrt() <= radius
-            } else {
-                true
-            };
+            // Kotak membulat: jarak ke pusat lengkung terdekat. Titik di luar radius
+            // (sudut) dibiarkan transparan — rumus lama selalu menganggap sudut "di dalam",
+            // sehingga ikon tampil sebagai kotak penuh.
+            let cx = fx.clamp(radius, size as f32 - radius);
+            let cy = fy.clamp(radius, size as f32 - radius);
+            let dx = fx - cx;
+            let dy = fy - cy;
+            let inside = dx * dx + dy * dy <= radius * radius;
             if inside {
                 put(&mut pixels, size, x, y, bg);
             }
