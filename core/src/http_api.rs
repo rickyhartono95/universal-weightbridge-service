@@ -191,6 +191,7 @@ fn handle_request(
                 "version": crate::state::VERSION,
                 "serial_open": snapshot.serial_open,
                 "serial_paused": snapshot.serial_paused,
+                "simulator_active": snapshot.simulator_active,
                 "port": snapshot.port,
                 "parser_ok": snapshot.parser_ok,
                 "frames": snapshot.frames,
@@ -336,6 +337,21 @@ fn handle_request(
                     cors,
                 ));
             };
+
+            // Opening the port while the simulator runs would be a lie: the engine stops the reader
+            // to keep real and synthetic weight from alternating. Say so instead of answering 202
+            // and doing nothing — a client polling for a reading deserves a reason.
+            if enabled && snapshot.simulator_active {
+                return request.respond(json(
+                    409,
+                    serde_json::json!({
+                        "ok": false,
+                        "simulator": true,
+                        "error": "the simulator is running and owns the reading; stop it first"
+                    }),
+                    cors,
+                ));
+            }
 
             let _ = commands.send(Command::SetSerial { enabled });
 

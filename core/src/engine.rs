@@ -569,6 +569,75 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// While the simulator runs, opening the port must be refused, not silently ignored.
+    ///
+    /// The engine stops the serial reader on purpose when simulation starts, to keep real and
+    /// synthetic weight from alternating. A `202 Accepted` for a request that cannot happen is a
+    /// lie a polling client has no way to see; the API answers 409 with the reason instead.
+    #[test]
+    fn the_port_cannot_be_opened_while_the_simulator_runs() {
+        let dir = std::env::temp_dir().join(format!("wb-engine-simport-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("engine.log");
+        let logger = Logger::new(log_path.clone());
+        let path = dir.join("weightbridge.config.json");
+
+        let mut cfg = Config::default();
+        cfg.http.port = free_port();
+        cfg.save(&path).unwrap();
+
+        let mut engine = Engine::start(path.clone(), logger.clone());
+        let shared = engine.shared();
+        let addr = format!("127.0.0.1:{}", cfg.http.port);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && std::net::TcpStream::connect(&addr).is_err() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        engine.send(Command::SetSimulator {
+            enabled: true,
+            target: None,
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && !shared.snapshot().simulator_active {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(shared.snapshot().simulator_active, "simulator tidak menyala");
+
+        let response = http_post(&addr, "/api/serial", r#"{"enabled":true}"#);
+        assert!(
+            response.contains("409"),
+            "permintaan membuka port saat simulator hidup harus ditolak: {response:?}"
+        );
+        assert!(
+            !shared.snapshot().serial_paused,
+            "penolakan tidak boleh ikut mengubah status tahanan port"
+        );
+
+        // Mematikan simulator mengembalikan bacaan ke port serial, jadi tombol Connect pun kembali
+        // berarti. Periksa lewat API bahwa permintaan yang sama sekarang diterima.
+        engine.send(Command::SetSimulator {
+            enabled: false,
+            target: None,
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && shared.snapshot().simulator_active {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let response = http_post(&addr, "/api/serial", r#"{"enabled":true}"#);
+        assert!(
+            response.contains("202"),
+            "setelah simulator mati, membuka port harus diterima: {response:?}"
+        );
+
+        engine.stop();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn engine_starts_and_serves_http_then_stops_cleanly() {
         let dir = std::env::temp_dir().join(format!("wb-engine-{}", std::process::id()));

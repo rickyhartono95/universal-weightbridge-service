@@ -443,9 +443,13 @@ impl App {
                         + 28.0
                 };
 
-                // A closed port is the operator's own doing, so the button says what it will do
-                // next and the toggle points back the other way.
-                let port_label = if self.snapshot.serial_paused {
+                // While the simulator owns the reading the button cannot act at all, so it names the
+                // reason instead of inviting a click that would go nowhere. Otherwise it points the
+                // way the toggle will go: a closed port means the next press opens it.
+                let simulated = self.snapshot.simulator_active;
+                let port_label = if simulated {
+                    "Port disabled (simulator)"
+                } else if self.snapshot.serial_paused {
                     "Connect port"
                 } else {
                     "Disconnect port"
@@ -461,7 +465,15 @@ impl App {
                         self.notice = Some(("Restart requested.".into(), true));
                     }
                     ui.add_space(8.0);
-                    if theme::secondary_button(ui, &p, port_label) {
+                    // Greying out beats accepting the click and quietly doing nothing.
+                    let port_button = ui.add_enabled_ui(!simulated, |ui| {
+                        theme::secondary_button(ui, &p, port_label)
+                    });
+                    if simulated {
+                        port_button.response.on_hover_text(
+                            "The simulator owns the reading. Stop it under Admin > Simulator to use the serial port.",
+                        );
+                    } else if port_button.inner {
                         let open = self.snapshot.serial_paused;
                         self.engine.send(Command::SetSerial { enabled: open });
                         self.notice = Some((
