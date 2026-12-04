@@ -42,6 +42,9 @@ impl Default for Reading {
 pub struct Snapshot {
     pub reading: Reading,
     pub serial_open: bool,
+    /// The operator closed the port on purpose. Tells the GUI which way the toggle points, and
+    /// tells the supervisor to leave the reader alone instead of healing it back on.
+    pub serial_paused: bool,
     pub simulator_active: bool,
     pub port: String,
     pub frames: u64,
@@ -57,6 +60,7 @@ pub struct Snapshot {
 struct Inner {
     reading: Reading,
     serial_open: bool,
+    serial_paused: bool,
     simulator_active: bool,
     port: String,
     frames: u64,
@@ -80,6 +84,7 @@ impl Shared {
             inner: Mutex::new(Inner {
                 reading: Reading::default(),
                 serial_open: false,
+                serial_paused: false,
                 simulator_active: false,
                 port: String::new(),
                 frames: 0,
@@ -134,6 +139,16 @@ impl Shared {
         self.lock().parser_ok = ok;
     }
 
+    /// Operator closed the port, or opened it again.
+    ///
+    /// Kept apart from `serial_open` because the two answer different questions: `serial_open`
+    /// means "a handle is held right now", this one means "nobody is supposed to hold it". Without
+    /// the distinction the supervisor heals the reader back in one tick and a Disconnect button
+    /// looks like it does nothing.
+    pub fn set_serial_paused(&self, paused: bool) {
+        self.lock().serial_paused = paused;
+    }
+
     /// Simulator aktif atau tidak. Disimpan terpisah dari `reading.source` supaya
     /// status tidak tetap "SIMULATOR" hanya karena bacaan terakhir berasal dari sana.
     pub fn set_simulator(&self, active: bool) {
@@ -171,6 +186,7 @@ impl Shared {
         Snapshot {
             reading: inner.reading.clone(),
             serial_open: inner.serial_open,
+            serial_paused: inner.serial_paused,
             simulator_active: inner.simulator_active,
             port: inner.port.clone(),
             frames: inner.frames,

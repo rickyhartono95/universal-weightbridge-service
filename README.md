@@ -60,11 +60,13 @@ Press **Stop simulator** to go back to the serial port.
 | **Universal — configurable for any machine** | Every serial parameter (baud, data bits, parity, stop bits, flow control) plus a frame splitter (CR / LF / CRLF / STX…ETX / no separator) and a **regex pattern** to extract the number. Nothing is hardcoded per brand; even a brand never seen before works by changing the pattern. |
 | **Light and reliable** | ~5 MB `.exe`, no runtime. One reused serial connection, size-capped log, configuration written through a temporary file (safe across power loss). |
 | **Automatic restart when it hangs** | Three layers: (a) a watchdog inside the serial reader reopens the port after N seconds without a valid frame; (b) a supervisor restarts threads that die on their own; (c) an option to restart the whole process after N failed open attempts (off by default). |
-| **Optional configuration password** | No password by default. Set one under **Admin → Security**. Once set, editing settings in the GUI and the write endpoints (`POST /api/config`, `POST /api/simulator`, `GET /api/config`) refuse requests without it. Reading the weight stays open — that is the point. |
+| **Optional configuration password** | No password by default. Set one under **Admin → Security**. Once set, editing settings in the GUI and the write endpoints (`POST /api/config`, `POST /api/simulator`, `POST /api/serial`, `GET /api/config`) refuse requests without it. Reading the weight stays open — that is the point. |
 | **Simulator** | **Admin → Simulator**: **Start simulator** / **Stop simulator** buttons take effect immediately (no separate save) and show RUNNING/STOPPED, followed by target, ramp step, interval, jitter, hold time and zero pause. It produces a zero → ramp → hold → fall cycle so the web app can be tested for both "not stable yet" and "stable". It can also be toggled over HTTP. While the simulator runs, **serial reading is stopped** so the number does not alternate between real and synthetic weight. |
 | **Local port configurable, LAN access off by default** | Default port **17777**. The *Allow LAN access* checkbox is **unchecked** by default → the server only listens on `127.0.0.1`. When checked → `0.0.0.0`, reachable from other computers on the network. |
 | **Hide to system tray** | The X button **hides the window, it does not quit** — weighing keeps running. Tray icon: double-click shows the window; right-click opens *Show window* / *Hide to tray* / *Restart Service* / **Exit**. The program can also start without a window (straight to the tray). |
-| **Minimal operator screen, separate admin panel** | At startup the screen shows only the weight, the connection status (ONLINE / OFFLINE / SIMULATOR) and three buttons: **Restart service**, **Admin** (behind the password) and **Exit application**. The footer carries the credit *Ricky Hartono · Built with Rust · Version 1.0* on the left and a GitHub icon linking to this repository on the right. The admin panel is split into **Connection, Indicator, Network, Stability, Appearance, Security**, plus the **Simulator** and **Log** tabs. |
+| **Stop and resume reading the port** | **Disconnect port** stops the serial reader and **holds it shut** — the supervisor will not heal it back on, which is the difference between a real toggle and a button that undoes itself in 400 ms. **Connect port** starts reading again; **Restart service** and *Save & Apply* also release the hold. While the port is closed nothing is read, `source` becomes `none` and the last weight stops being refreshed, so a stale number cannot pass for a live weigh. The same toggle is available over HTTP (`POST /api/serial`). |
+| **Minimal operator screen, separate admin panel** | At startup the screen shows only the weight, the connection status (ONLINE / OFFLINE / SIMULATOR) and four buttons: **Restart service**, **Disconnect port** / **Connect port**, **Admin** (behind the password) and **Exit application**. The footer carries the credit *Ricky Hartono · Built with Rust · Version 1.0* on the left and a GitHub icon linking to this repository on the right. The admin panel is split into **Connection, Indicator, Network, Stability, Appearance, Security**, plus the **Simulator** and **Log** tabs. |
+| **Real Windows application file** | The `.exe` carries a multi-resolution icon (16 px to 256 px) and version metadata, so Explorer, the taskbar and the file's Properties show the same artwork and version as the window footer. The icon is drawn in code and embedded at build time, so it cannot drift from the window icon. |
 | **Selectable appearance** | **Dark** (default) and **Light** themes, switchable under **Admin → Appearance**. Type sizes and spacing are tuned so the weight can be read from a distance. |
 
 ---
@@ -161,7 +163,7 @@ present, otherwise from how long the value has held (tolerance + time).
 Long-poll: answers immediately when `seq` is already greater than `since`, otherwise waits
 for a new reading or until the timeout. Cheaper than fast polling.
 
-### `GET /api/config` · `POST /api/config` · `POST /api/simulator`
+### `GET /api/config` · `POST /api/config` · `POST /api/simulator` · `POST /api/serial`
 
 Requires `X-Bridge-Password` when a password is set. `GET /api/config` never returns the
 password hash (only `has_password: true/false`).
@@ -171,7 +173,17 @@ password hash (only `has_password: true/false`).
 curl -s -X POST http://127.0.0.1:17777/api/simulator \
      -H "X-Bridge-Password: secret" \
      -d '{"enabled": true, "target": 25.0}'
+
+# stop reading the serial port, and resume it later
+curl -s -X POST http://127.0.0.1:17777/api/serial \
+     -H "X-Bridge-Password: secret" \
+     -d '{"enabled": false}'
 ```
+
+`POST /api/serial` answers `202`: the reader starts or stops on the engine thread, so give it a
+moment before polling `/api/weight`. Closing the port is a **manual hold** — nothing reopens it
+except `{"enabled": true}`, *Restart service*, or applying settings. `serial_paused` in
+`GET /api/health` is that hold; `serial_open` only says whether a handle is held right now.
 
 ---
 
@@ -280,9 +292,17 @@ cargo build --release
 
 ```bash
 rustup target add x86_64-pc-windows-gnu
-sudo apt install mingw-w64            # linker provider
+sudo apt install mingw-w64            # linker provider, and windres for the icon
 ./build-windows.sh                    # output: dist/universal-weightbridge-service_1.0.exe
 ```
+
+`app/build.rs` puts the icon and the version stamp into the `.exe`: it draws the same artwork the
+window and tray use ([`app/src/icon_art.rs`](app/src/icon_art.rs)) into a multi-resolution `.ico`,
+writes a resource script, and lets `windres` compile it. That is what Explorer, the taskbar pin and
+the file's **Properties → Details** read; a plain Rust binary has no such resource. The version
+strings come from the same `VERSION` file, so the file's Properties, the footer and
+`GET /api/status` cannot disagree. Nothing needs to be added to git for this — the `.ico` is
+generated at build time, so the artwork has exactly one source.
 
 **Release rule:** every commit pushed to `main` **must** include the freshly built `.exe`
 in `dist/`, named `universal-weightbridge-service_{version}.exe`. The version comes from the

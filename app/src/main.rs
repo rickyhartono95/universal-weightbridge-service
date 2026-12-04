@@ -12,6 +12,8 @@
 //! it to the system tray — the bridge keeps running. The only way out is the
 //! Exit button.
 
+/// The icon artwork, shared by the window, the tray and (via `build.rs`) the `.exe` resource.
+mod icon_art;
 mod theme;
 mod tray;
 mod win32;
@@ -426,8 +428,9 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(24.0, 20.0)),
             )
             .show(ctx, |ui| {
-                // Both actions centred as one group, measured from the same font the
-                // buttons use so the pair sits on the window's centre line.
+                // The actions are centred as one group, measured from the same font the buttons
+                // use so the row sits on the window's centre line. The labels change with state
+                // (Connect/Disconnect), so the width is measured from the labels in use.
                 let label_w = |text: &str| {
                     ui.painter()
                         .layout_no_wrap(
@@ -439,16 +442,36 @@ impl App {
                         .x
                         + 28.0
                 };
-                let total = label_w("Restart service")
-                    + 8.0
-                    + label_w("Admin")
-                    + 8.0
-                    + label_w("Exit application");
+
+                // A closed port is the operator's own doing, so the button says what it will do
+                // next and the toggle points back the other way.
+                let port_label = if self.snapshot.serial_paused {
+                    "Connect port"
+                } else {
+                    "Disconnect port"
+                };
+                let labels = ["Restart service", port_label, "Admin", "Exit application"];
+                let total: f32 = labels.iter().map(|text| label_w(text)).sum::<f32>()
+                    + 8.0 * (labels.len() as f32 - 1.0);
+
                 ui.horizontal(|ui| {
                     ui.add_space(((ui.available_width() - total) * 0.5).max(0.0));
                     if theme::secondary_button(ui, &p, "Restart service") {
                         self.engine.send(Command::Restart);
                         self.notice = Some(("Restart requested.".into(), true));
+                    }
+                    ui.add_space(8.0);
+                    if theme::secondary_button(ui, &p, port_label) {
+                        let open = self.snapshot.serial_paused;
+                        self.engine.send(Command::SetSerial { enabled: open });
+                        self.notice = Some((
+                            if open {
+                                "Opening the port.".into()
+                            } else {
+                                "Port closed. Press Connect port to open it again.".into()
+                            },
+                            true,
+                        ));
                     }
                     ui.add_space(8.0);
                     if theme::secondary_button(ui, &p, "Admin") {

@@ -29,6 +29,12 @@ pub enum Command {
     SaveConfigOnly(Box<Config>),
     /// Buka ulang port & server tanpa mengubah konfigurasi.
     Restart,
+    /// The operator opened or closed the port on purpose.
+    ///
+    /// Different from `Restart` in intent: closing is a manual hold. The supervisor heals a reader
+    /// that died on its own, so without this flag a Disconnect button would come back on within one
+    /// supervisor tick and look broken.
+    SetSerial { enabled: bool },
 }
 
 struct Children {
@@ -126,6 +132,9 @@ impl Engine {
             let mut cfg = cfg;
             std::thread::spawn(move || {
                 let mut http_failures: u32 = 0;
+                // Closed by the operator on purpose. Survives until someone opens it again, until
+                // settings are applied, or until Restart is pressed.
+                let mut serial_paused = false;
                 while !stop.load(Ordering::Relaxed) {
                     match rx.recv_timeout(Duration::from_millis(400)) {
                         Ok(Command::SetSimulator { enabled, target }) => {
@@ -140,7 +149,9 @@ impl Engine {
                             ));
                             if enabled {
                                 children.stop_serial();
-                            } else {
+                            } else if !serial_paused {
+                                // A port the operator closed must not reopen just because the
+                                // simulator was switched off.
                                 spawn_serial(&mut children, &shared, &logger, &cfg);
                             }
                             restart_simulator(&mut children, &shared, &logger, &config, &cfg);
@@ -150,6 +161,10 @@ impl Engine {
                         }
                         Ok(Command::ApplyConfig(new_cfg)) => {
                             let new_cfg = new_cfg.normalized();
+                            // Applying settings is an explicit "run it like this", so it also
+                            // releases a port the operator had closed by hand.
+                            serial_paused = false;
+                            shared.set_serial_paused(false);
                             if let Err(err) = new_cfg.save(&config_path) {
                                 logger.error(&err);
                             } else {
@@ -183,9 +198,35 @@ impl Engine {
                         }
                         Ok(Command::Restart) => {
                             logger.info("restart requested");
+                            // Restart means "make it work again", so it also lifts a manual
+                            // hold — otherwise the button would do nothing on a closed port.
+                            serial_paused = false;
+                            shared.set_serial_paused(false);
                             children.stop_all();
                             start_children(&mut children, &shared, &logger, &config, &cfg, &tx, true);
                             shared.note_restart();
+                        }
+                        Ok(Command::SetSerial { enabled }) => {
+                            serial_paused = !enabled;
+                            shared.set_serial_paused(serial_paused);
+
+                            if enabled {
+                                if cfg.simulator.enabled {
+                                    logger.warn(
+                                        "port not opened: the simulator is running and owns the reading",
+                                    );
+                                } else {
+                                    logger.info(format!("port opened by operator: '{}'", cfg.serial.port));
+                                    children.stop_serial();
+                                    spawn_serial(&mut children, &shared, &logger, &cfg);
+                                }
+                            } else {
+                                logger.info("port closed by operator");
+                                children.stop_serial();
+                                // The last frame is no longer being refreshed; publishing a zero
+                                // keeps a stale number from reading as a live weigh.
+                                shared.publish(0.0, &cfg.parser.unit, false, "", "none");
+                            }
                         }
                         Err(RecvTimeoutError::Timeout) => {}
                         Err(RecvTimeoutError::Disconnected) => break,
@@ -416,6 +457,116 @@ mod tests {
         let mut raw = String::new();
         stream.read_to_string(&mut raw).unwrap();
         raw
+    }
+
+    fn http_post(addr: &str, path: &str, body: &str) -> String {
+        let mut stream = std::net::TcpStream::connect(addr).expect("konek");
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream
+            .write_all(
+                format!(
+                    "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        raw
+    }
+
+    /// Closing the port is a HOLD, not an event.
+    ///
+    /// The supervisor heals a reader that died on its own within one tick (400 ms). A Disconnect
+    /// button that only stopped the thread would therefore look like it did nothing: the reader
+    /// would be back before the operator let go of the mouse. This pins the behaviour that makes
+    /// the button real — while closed, the reader is not respawned, and the weight is not left
+    /// looking fresh.
+    #[test]
+    fn closing_the_port_holds_it_shut_until_someone_opens_it() {
+        let dir = std::env::temp_dir().join(format!("wb-engine-port-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("engine.log");
+        let logger = Logger::new(log_path.clone());
+        let path = dir.join("weightbridge.config.json");
+
+        let mut cfg = Config::default();
+        cfg.http.port = free_port();
+        cfg.save(&path).unwrap();
+
+        let mut engine = Engine::start(path.clone(), logger.clone());
+        let shared = engine.shared();
+        let addr = format!("127.0.0.1:{}", cfg.http.port);
+
+        // Tunggu server HTTP siap sebelum menembaknya.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if std::net::TcpStream::connect(&addr).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        let reader_starts = || {
+            std::fs::read_to_string(&log_path)
+                .unwrap_or_default()
+                .matches("serial reader started")
+                .count()
+        };
+
+        // The reader logs from inside its own thread, so its line can land a moment after the
+        // listener is up; wait for it instead of racing it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && reader_starts() == 0 {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let awal = reader_starts();
+        assert!(awal >= 1, "pembaca serial tidak pernah start");
+
+        let response = http_post(&addr, "/api/serial", r#"{"enabled":false}"#);
+        assert!(response.contains("202"), "respons tak terduga: {response:?}");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && !shared.snapshot().serial_paused {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(shared.snapshot().serial_paused, "status pause tidak tercatat");
+
+        // Beberapa kali tick supervisor: penanda harus bertahan dan pembaca tidak boleh hidup lagi.
+        std::thread::sleep(Duration::from_millis(1_500));
+        assert!(shared.snapshot().serial_paused, "hold dilepas sendiri oleh supervisor");
+        assert_eq!(
+            reader_starts(),
+            awal,
+            "pembaca dihidupkan lagi padahal port ditutup operator"
+        );
+        assert_eq!(
+            shared.snapshot().reading.source,
+            "none",
+            "bacaan lama tidak boleh tampil seolah masih segar"
+        );
+        assert!(!shared.snapshot().serial_open);
+
+        // Dan Connect harus benar-benar membuka lagi.
+        let response = http_post(&addr, "/api/serial", r#"{"enabled":true}"#);
+        assert!(response.contains("202"), "respons tak terduga: {response:?}");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && shared.snapshot().serial_paused {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!shared.snapshot().serial_paused, "port tidak dibuka lagi");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && reader_starts() == awal {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(reader_starts() > awal, "pembaca tidak dijalankan ulang setelah Connect");
+
+        engine.stop();
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

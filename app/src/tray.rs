@@ -151,72 +151,15 @@ mod platform {
 
 pub use platform::Tray;
 
-/// Ikon jendela (juga dipakai di taskbar Windows).
+use crate::icon_art::rgba as icon_rgba;
+
+/// Window icon, which Windows also shows in the taskbar.
 pub fn window_icon() -> egui::IconData {
     let (rgba, width, height) = icon_rgba(48);
     egui::IconData {
         rgba,
         width,
         height,
-    }
-}
-
-/// Ikon digambar langsung sebagai piksel: kotak membulat biru dengan lambang neraca.
-/// Dibuat begitu supaya tidak perlu membawa berkas .ico di dalam paket.
-fn icon_rgba(size: u32) -> (Vec<u8>, u32, u32) {
-    let mut pixels = vec![0u8; (size * size * 4) as usize];
-    let bg = [0x25, 0x63, 0xeb, 0xff];
-    let fg = [0xff, 0xff, 0xff, 0xff];
-    let radius = size as f32 * 0.22;
-
-    for y in 0..size {
-        for x in 0..size {
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-            // Kotak membulat: jarak ke pusat lengkung terdekat. Titik di luar radius
-            // (sudut) dibiarkan transparan — rumus lama selalu menganggap sudut "di dalam",
-            // sehingga ikon tampil sebagai kotak penuh.
-            let cx = fx.clamp(radius, size as f32 - radius);
-            let cy = fy.clamp(radius, size as f32 - radius);
-            let dx = fx - cx;
-            let dy = fy - cy;
-            let inside = dx * dx + dy * dy <= radius * radius;
-            if inside {
-                put(&mut pixels, size, x, y, bg);
-            }
-        }
-    }
-
-    // Palang atas neraca, tiang tengah, dua piringan, gagang, dan alas.
-    fill_rect(&mut pixels, size, 0.18, 0.30, 0.82, 0.38, fg);
-    fill_rect(&mut pixels, size, 0.46, 0.30, 0.54, 0.62, fg);
-    fill_rect(&mut pixels, size, 0.22, 0.52, 0.40, 0.58, fg);
-    fill_rect(&mut pixels, size, 0.60, 0.52, 0.78, 0.58, fg);
-    fill_rect(&mut pixels, size, 0.24, 0.58, 0.38, 0.66, fg);
-    fill_rect(&mut pixels, size, 0.62, 0.58, 0.76, 0.66, fg);
-    fill_rect(&mut pixels, size, 0.30, 0.38, 0.32, 0.52, fg);
-    fill_rect(&mut pixels, size, 0.68, 0.38, 0.70, 0.52, fg);
-    fill_rect(&mut pixels, size, 0.34, 0.72, 0.66, 0.79, fg);
-
-    (pixels, size, size)
-}
-
-fn put(pixels: &mut [u8], size: u32, x: u32, y: u32, color: [u8; 4]) {
-    if x >= size || y >= size {
-        return;
-    }
-    let index = ((y * size + x) * 4) as usize;
-    pixels[index..index + 4].copy_from_slice(&color);
-}
-
-/// Isi kotak berdasarkan koordinat relatif (0.0–1.0) terhadap ukuran ikon.
-fn fill_rect(pixels: &mut [u8], size: u32, x0: f32, y0: f32, x1: f32, y1: f32, color: [u8; 4]) {
-    let (px0, py0) = ((x0 * size as f32) as u32, (y0 * size as f32) as u32);
-    let (px1, py1) = ((x1 * size as f32) as u32, (y1 * size as f32) as u32);
-    for y in py0..py1.min(size) {
-        for x in px0..px1.min(size) {
-            put(pixels, size, x, y, color);
-        }
     }
 }
 

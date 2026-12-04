@@ -176,6 +176,7 @@ fn handle_request(
                     "GET  /api/wait?since=<seq>&timeout_ms=20000",
                     "GET  /api/config        (perlu kata sandi bila dipasang)",
                     "POST /api/simulator     (perlu kata sandi bila dipasang)",
+                    "POST /api/serial        (perlu kata sandi bila dipasang)",
                     "POST /api/config        (perlu kata sandi bila dipasang)"
                 ],
                 "auth_required": cfg.security.has_password()
@@ -189,6 +190,7 @@ fn handle_request(
                 "ok": snapshot.last_error.is_none(),
                 "version": crate::state::VERSION,
                 "serial_open": snapshot.serial_open,
+                "serial_paused": snapshot.serial_paused,
                 "port": snapshot.port,
                 "parser_ok": snapshot.parser_ok,
                 "frames": snapshot.frames,
@@ -304,6 +306,52 @@ fn handle_request(
                     cors,
                 ),
             }
+        }
+
+        // Open or close the port from outside the window.
+        //
+        // Same guard as the other writes: once a password is set, only the password may move
+        // something. Closing the port is a manual hold — the supervisor will not undo it.
+        (Method::Post, "/api/serial") => {
+            if !authorized(&request, &cfg) {
+                return request.respond(json(
+                    401,
+                    serde_json::json!({"ok": false, "error": "wrong or empty password"}),
+                    cors,
+                ));
+            }
+
+            let wanted = body
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                .and_then(|value| value.get("enabled").and_then(|v| v.as_bool()));
+
+            let Some(enabled) = wanted else {
+                return request.respond(json(
+                    400,
+                    serde_json::json!({
+                        "ok": false,
+                        "error": "body must be {\"enabled\": true|false}"
+                    }),
+                    cors,
+                ));
+            };
+
+            let _ = commands.send(Command::SetSerial { enabled });
+
+            json(
+                202,
+                serde_json::json!({
+                    "ok": true,
+                    "serial_enabled": enabled,
+                    "note": if enabled {
+                        "the reader is starting; give it a moment before polling /api/weight"
+                    } else {
+                        "the port is closed until something opens it again"
+                    }
+                }),
+                cors,
+            )
         }
 
         (Method::Post, "/api/config") => {
