@@ -613,10 +613,6 @@ impl App {
                     });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::secondary_button(ui, &p, "Lock & back") {
-                            self.lock_admin();
-                        }
-                        ui.add_space(8.0);
                         let (text, color) = connection_state(&snapshot, &p);
                         theme::status_pill(ui, &text, color);
                     });
@@ -640,9 +636,7 @@ impl App {
                 ui.add_space(6.0);
             });
 
-        if self.admin_tab == AdminTab::Settings {
-            self.ui_settings_bar(ctx);
-        }
+        self.ui_admin_bar(ctx);
 
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(p.bg).inner_margin(egui::Margin {
@@ -748,10 +742,17 @@ impl App {
         }
     }
 
-    /// Save, discard and reload stay visible while the long settings form scrolls.
-    fn ui_settings_bar(&mut self, ctx: &egui::Context) {
+    /// The action bar at the bottom of every admin tab.
+    ///
+    /// Back lives here, next to the buttons the operator is already aiming at, instead of in the
+    /// far top-right corner: the settings form is long, and the way out should sit where the work
+    /// is. Save and Discard stay on the Settings tab only — the Simulator and Log tabs act through
+    /// their own buttons and have nothing to save.
+    fn ui_admin_bar(&mut self, ctx: &egui::Context) {
         let p = self.palette();
-        egui::TopBottomPanel::bottom("settings-actions")
+        let settings = self.admin_tab == AdminTab::Settings;
+
+        egui::TopBottomPanel::bottom("admin-actions")
             .frame(
                 egui::Frame::none()
                     .fill(p.panel)
@@ -766,28 +767,24 @@ impl App {
                     ui.add_space(6.0);
                 }
                 ui.horizontal(|ui| {
-                    if theme::primary_button(ui, &p, "Save & apply") {
-                        self.commit_settings();
-                    }
-                    if theme::secondary_button(ui, &p, "Discard changes") {
-                        if let Ok(cfg) = self.engine.config().lock().map(|c| c.clone()) {
-                            self.config = cfg;
-                            self.notice = Some(("Changes discarded.".into(), true));
+                    if settings {
+                        if theme::primary_button(ui, &p, "Save & apply") {
+                            self.commit_settings();
                         }
-                    }
-                    if theme::secondary_button(ui, &p, "Reload from file") {
-                        let path = self.engine.config_path().clone();
-                        match Config::load(&path) {
-                            Ok(cfg) => {
+                        if theme::secondary_button(ui, &p, "Discard changes") {
+                            if let Ok(cfg) = self.engine.config().lock().map(|c| c.clone()) {
                                 self.config = cfg;
-                                self.notice =
-                                    Some(("Configuration reloaded from disk.".into(), true));
+                                self.notice = Some(("Changes discarded.".into(), true));
                             }
-                            Err(err) => self.notice = Some((err, false)),
                         }
+                    }
+                    if theme::secondary_button(ui, &p, "Back") {
+                        self.lock_admin();
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        theme::hint(ui, &p, "Changing the serial port reopens it.");
+                        if settings {
+                            theme::hint(ui, &p, "Changing the serial port reopens it.");
+                        }
                     });
                 });
             });
@@ -1288,11 +1285,7 @@ impl App {
                         );
                     });
                 });
-
-                if let Some((msg, ok)) = &self.notice {
-                    ui.add_space(10.0);
-                    ui.label(egui::RichText::new(msg).color(if *ok { p.ok } else { p.err }));
-                }
+                // The notice is drawn once, by the action bar at the bottom of every admin tab.
             });
             ui.add_space(10.0);
         });
