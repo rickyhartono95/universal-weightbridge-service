@@ -18,7 +18,7 @@ Dibangun dengan Rust. Satu berkas `.exe`, tanpa installer, tanpa runtime tambaha
 ```
 Indikator timbangan ──RS-232/USB-serial──▶ COM port
                                               │
-                                    WeightbridgeBridge.exe
+                                    universal-weightbridge-service_1.0.exe
                                     ├── pembaca serial  → potong frame → ambil angka
                                     ├── penilai stabil  → "stabil" setelah angka bertahan
                                     ├── server HTTP     → http://127.0.0.1:17777/api/weight
@@ -36,7 +36,7 @@ menghentikan timbangan.
 
 ## 2. Menjalankan
 
-1. Salin `WeightbridgeBridge.exe` ke folder mana pun (mis. `C:\Weightbridge\`).
+1. Salin `universal-weightbridge-service_1.0.exe` ke folder mana pun (mis. `C:\Weightbridge\`). Nama berkasnya mengikuti versi aplikasi (`_{versi}`), isi berkasnya tetap program yang sama.
 2. Jalankan dengan klik dua kali. Berkas `weightbridge.config.json` dan `weightbridge.log`
    dibuat otomatis di folder yang sama — jadi aplikasi ini **portable**, bisa dipindah
    dengan menyalin foldernya. Kata sandi admin, bila dipasang, tinggal di
@@ -109,7 +109,7 @@ pemicu *At log on* — bukan sebagai Windows Service (service tidak punya sesi g
 2. Tab *General*: beri nama `Universal Weightbridge Service`, pilih **Run only when user is logged on**.
 3. Tab *Triggers*: **New** → *Begin the task*: **At log on**.
 4. Tab *Actions*: **New** → *Start a program* →
-   `C:\Weightbridge\WeightbridgeBridge.exe`, dan isi *Start in* dengan foldernya
+   `C:\Weightbridge\universal-weightbridge-service_1.0.exe`, dan isi *Start in* dengan foldernya
    (`C:\Weightbridge`) supaya `weightbridge.config.json` terbaca.
 5. Tab *Settings*: centang **Restart the task if it fails** (mis. setiap 1 menit).
 6. Simpan. Uji dengan *Run* lalu periksa tab Status setelah login berikutnya.
@@ -267,7 +267,8 @@ Butuh Rust (stable) ≥ 1.80.
 
 ```powershell
 cargo build --release
-# hasil: target\release\WeightbridgeBridge.exe
+# hasil mentah: target\release\WeightbridgeBridge.exe
+# salinan rilis: dist\universal-weightbridge-service_1.0.exe
 ```
 
 **Cross-compile dari Linux** (menghasilkan `.exe` Windows):
@@ -275,8 +276,14 @@ cargo build --release
 ```bash
 rustup target add x86_64-pc-windows-gnu
 sudo apt install mingw-w64            # penyedia linker
-./build-windows.sh                    # hasil: dist/WeightbridgeBridge.exe
+./build-windows.sh                    # hasil: dist/universal-weightbridge-service_1.0.exe
 ```
+
+**Aturan rilis:** setiap commit yang di-push ke `main` **wajib** menyertakan
+`.exe` hasil build terbaru di `dist/`, dengan nama
+`universal-weightbridge-service_{versi}.exe`. Versi diambil dari berkas
+[`VERSION`](VERSION) di akar repo — ubah berkas itu (dan `version` di
+`Cargo.toml`) saat menaikkan versi, lalu jalankan `./build-windows.sh`.
 
 **Menjalankan uji** (tidak butuh jendela maupun port serial, aman di mesin mana pun):
 

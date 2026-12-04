@@ -28,8 +28,12 @@ use weighbridge_core::{Command, Config, Engine, Logger, Snapshot};
 
 /// Nama yang dipakai di judul jendela dan di layar operator.
 const APP_NAME: &str = "UNIVERSAL WEIGHTBRIDGE SERVICE";
-const APP_VERSION: &str = "1.0";
 const REPO_URL: &str = "https://github.com/rickyhartono95/universal-weightbridge-service";
+
+/// Satu sumber versi: berkas `VERSION` di akar repo, dipakai juga saat menamai `.exe`.
+fn app_version() -> &'static str {
+    include_str!("../../VERSION").trim()
+}
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum View {
@@ -389,7 +393,8 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new(format!(
-                            "Ricky Hartono · Built with Rust · Version {APP_VERSION}"
+                            "Ricky Hartono · Built with Rust · Version {}",
+                            app_version()
                         ))
                         .size(12.0)
                         .color(p.dim),
@@ -575,8 +580,8 @@ impl App {
                         ui.label(egui::RichText::new("Admin").size(18.0).strong().color(p.text));
                         ui.label(
                             egui::RichText::new(format!(
-                                "v{} · serial to HTTP bridge",
-                                weighbridge_core::VERSION
+                                "Version {} · serial to HTTP bridge",
+                                app_version()
                             ))
                             .size(12.0)
                             .color(p.dim),
