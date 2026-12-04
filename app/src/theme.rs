@@ -269,6 +269,17 @@ pub fn danger_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> bool {
 
 /// Tombol utama (aksi yang paling sering dipakai).
 pub fn primary_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> bool {
+    // Tombol yang tidak bisa ditekan tidak boleh tetap terlihat aktif.
+    if !ui.is_enabled() {
+        ui.add(
+            egui::Button::new(egui::RichText::new(text).color(p.dim))
+                .fill(p.card_alt)
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .rounding(Rounding::same(9.0))
+                .min_size(egui::vec2(0.0, 34.0)),
+        );
+        return false;
+    }
     ui.add(
         egui::Button::new(egui::RichText::new(text).strong().color(Color32::WHITE))
             .fill(p.accent)
@@ -279,14 +290,18 @@ pub fn primary_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> bool {
 }
 
 pub fn secondary_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> bool {
+    let enabled = ui.is_enabled();
     ui.add(
-        egui::Button::new(egui::RichText::new(text).color(p.text))
-            .fill(p.card_alt)
-            .stroke(Stroke::new(1.0_f32, p.border))
-            .rounding(Rounding::same(9.0))
-            .min_size(egui::vec2(0.0, 34.0)),
+        egui::Button::new(
+            egui::RichText::new(text).color(if enabled { p.text } else { p.dim }),
+        )
+        .fill(p.card_alt)
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .rounding(Rounding::same(9.0))
+        .min_size(egui::vec2(0.0, 34.0)),
     )
     .clicked()
+        && enabled
 }
 
 /// Tombol kategori di panel samping: satu baris penuh, disorot saat aktif.
@@ -314,28 +329,6 @@ pub fn side_item(ui: &mut egui::Ui, p: &Palette, active: bool, text: &str) -> bo
         FontId::proportional(14.0),
         if active { p.text } else { p.dim },
     );
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    response.clicked()
-}
-
-/// Sakelar on/off. `true` pada frame saat nilainya berubah.
-pub fn switch(ui: &mut egui::Ui, p: &Palette, on: &mut bool) -> bool {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(46.0, 26.0), egui::Sense::click());
-    if response.clicked() {
-        *on = !*on;
-    }
-
-    let track = if *on { p.accent } else { p.border };
-    ui.painter().rect_filled(rect, Rounding::same(999.0), track);
-
-    let t = if *on { 1.0 } else { 0.0 };
-    let cx = rect.left() + 13.0 + (rect.width() - 26.0) * t;
-    ui.painter()
-        .circle_filled(egui::pos2(cx, rect.center().y), 9.5, Color32::WHITE);
-
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }

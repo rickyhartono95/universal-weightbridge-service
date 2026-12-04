@@ -26,6 +26,11 @@ use weighbridge_core::parser::FrameParser;
 use weighbridge_core::serial_worker;
 use weighbridge_core::{Command, Config, Engine, Logger, Snapshot};
 
+/// Nama yang dipakai di judul jendela dan di layar operator.
+const APP_NAME: &str = "UNIVERSAL WEIGHTBRIDGE SERVICE";
+const APP_VERSION: &str = "1.0";
+const REPO_URL: &str = "https://github.com/rickyhartono95/universal-weightbridge-service";
+
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum View {
     Operator,
@@ -358,7 +363,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("WEIGHBRIDGE BRIDGE")
+                        egui::RichText::new(APP_NAME)
                             .size(12.5)
                             .strong()
                             .color(p.dim)
@@ -368,18 +373,41 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (text, color) = connection_state(&snapshot, &p);
                         theme::status_pill(ui, &text, color);
-                        ui.add_space(6.0);
+                    });
+                });
+            });
+
+        // Credit line bottom-left, repository link bottom-right. Declared before the
+        // action bar so this panel owns the very bottom edge of the window.
+        egui::TopBottomPanel::bottom("op-footer")
+            .frame(
+                egui::Frame::none()
+                    .fill(p.bg)
+                    .inner_margin(egui::Margin::symmetric(24.0, 10.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Ricky Hartono · Built with Rust · Version {APP_VERSION}"
+                        ))
+                        .size(12.0)
+                        .color(p.dim),
+                    );
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let icon = egui::RichText::new(egui::special_emojis::GITHUB)
+                            .size(19.0)
+                            .color(p.text);
                         if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new("Admin").size(13.0).color(p.dim),
-                                )
-                                .frame(false),
-                            )
-                            .on_hover_text("Open the admin panel")
+                            .add(egui::Button::new(icon).frame(false))
+                            .on_hover_text("Open the GitHub repository")
                             .clicked()
                         {
-                            self.request_admin();
+                            ui.ctx().open_url(egui::OpenUrl {
+                                url: REPO_URL.to_string(),
+                                new_tab: true,
+                            });
                         }
                     });
                 });
@@ -405,12 +433,20 @@ impl App {
                         .x
                         + 28.0
                 };
-                let total = label_w("Restart service") + 8.0 + label_w("Exit application");
+                let total = label_w("Restart service")
+                    + 8.0
+                    + label_w("Admin")
+                    + 8.0
+                    + label_w("Exit application");
                 ui.horizontal(|ui| {
                     ui.add_space(((ui.available_width() - total) * 0.5).max(0.0));
                     if theme::secondary_button(ui, &p, "Restart service") {
                         self.engine.send(Command::Restart);
                         self.notice = Some(("Restart requested.".into(), true));
+                    }
+                    ui.add_space(8.0);
+                    if theme::secondary_button(ui, &p, "Admin") {
+                        self.request_admin();
                     }
                     ui.add_space(8.0);
                     if theme::danger_button(ui, &p, "Exit application") {
@@ -1102,6 +1138,25 @@ impl App {
         });
     }
 
+    /// Nyalakan/matikan simulator dari tombol Start/Stop, lalu simpan keadaannya.
+    fn set_simulator(&mut self, enabled: bool) {
+        self.config.simulator.enabled = enabled;
+        self.engine.send(Command::SetSimulator {
+            enabled,
+            target: Some(self.config.simulator.target),
+        });
+        self.engine
+            .send(Command::SaveConfigOnly(Box::new(self.config.clone())));
+        self.notice = Some((
+            if enabled {
+                "Simulator started — the readings are simulated.".to_string()
+            } else {
+                "Simulator stopped — back to the serial port.".to_string()
+            },
+            true,
+        ));
+    }
+
     fn ui_simulator(&mut self, ui: &mut egui::Ui) {
         let p = self.palette();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -1114,40 +1169,24 @@ impl App {
                     Some("Produces a fake weighing cycle: zero, ramp up, hold, then back down."),
                 );
                 ui.horizontal(|ui| {
-                    let mut on = self.config.simulator.enabled;
-                    if theme::switch(ui, &p, &mut on) {
-                        self.config.simulator.enabled = on;
-                        self.engine.send(Command::SetSimulator {
-                            enabled: on,
-                            target: Some(self.config.simulator.target),
-                        });
-                        // Simpan juga ke berkas supaya keadaan sakelar bertahan setelah
-                        // program ditutup — tanpa membuka ulang port serial.
-                        self.engine
-                            .send(Command::SaveConfigOnly(Box::new(self.config.clone())));
-                        self.notice = Some((
-                            if on {
-                                "Simulator on — the readings are simulated.".to_string()
-                            } else {
-                                "Simulator off — back to the serial port.".to_string()
-                            },
-                            true,
-                        ));
-                    }
-                    ui.add_space(4.0);
+                    let running = self.config.simulator.enabled;
+                    ui.add_enabled_ui(!running, |ui| {
+                        if theme::primary_button(ui, &p, "Start simulator") {
+                            self.set_simulator(true);
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.add_enabled_ui(running, |ui| {
+                        if theme::secondary_button(ui, &p, "Stop simulator") {
+                            self.set_simulator(false);
+                        }
+                    });
+                    ui.add_space(10.0);
                     ui.label(
-                        egui::RichText::new(if self.config.simulator.enabled {
-                            "ON"
-                        } else {
-                            "OFF"
-                        })
-                        .size(12.5)
-                        .strong()
-                        .color(if self.config.simulator.enabled {
-                            p.ok
-                        } else {
-                            p.dim
-                        }),
+                        egui::RichText::new(if running { "RUNNING" } else { "STOPPED" })
+                            .size(12.5)
+                            .strong()
+                            .color(if running { p.ok } else { p.dim }),
                     );
                 });
 
@@ -1357,13 +1396,13 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([980.0, 720.0])
             .with_min_inner_size([760.0, 560.0])
-            .with_title("Weightbridge Bridge")
+            .with_title(APP_NAME)
             .with_icon(tray::window_icon()),
         ..Default::default()
     };
 
     eframe::run_native(
-        "Weightbridge Bridge",
+        APP_NAME,
         options,
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
     )

@@ -59,10 +59,10 @@ Tanpa indikator terpasang? Buka tab **Simulator**, centang *Simulator aktif*, la
 | **Ringan & reliable** | ±5 MB `.exe`, tanpa runtime. Satu koneksi serial yang dipakai ulang, log dipotong otomatis, berkas konfigurasi ditulis lewat berkas sementara (tidak rusak bila listrik mati). |
 | **Restart otomatis bila hang** | Tiga lapis: (a) pengawas di dalam pembaca serial membuka ulang port bila tidak ada frame sah selama N detik; (b) supervisor menghidupkan kembali thread yang mati sendiri; (c) opsi menjalankan ulang seluruh proses setelah N kegagalan membuka port (default mati). |
 | **Kata sandi konfigurasi opsional** | Default **tanpa kata sandi**. Bisa dipasang di panel **Admin → Security**. Setelah dipasang, penyuntingan pengaturan (GUI) dan endpoint tulis (`POST /api/config`, `POST /api/simulator`, `GET /api/config`) menolak tanpa kata sandi. Pembacaan berat tetap terbuka — itu memang gunanya. |
-| **Simulator** | Panel **Admin → Simulator**: sakelar ON/OFF langsung berlaku (tanpa tombol simpan), lalu target, langkah naik, interval, goncangan, lama tahan, jeda di nol. Menghasilkan siklus nol → naik → stabil → turun, sehingga aplikasi web bisa diuji untuk kasus "belum stabil" dan "stabil". Bisa dinyalakan/dimatikan juga lewat HTTP. Selama simulator aktif, **pembacaan port serial dihentikan** supaya angka tidak bergantian antara berat nyata dan berat buatan. |
+| **Simulator** | Panel **Admin → Simulator**: tombol **Start simulator** / **Stop simulator** langsung berlaku (tanpa tombol simpan) dengan penanda RUNNING/STOPPED, lalu target, langkah naik, interval, goncangan, lama tahan, jeda di nol. Menghasilkan siklus nol → naik → stabil → turun, sehingga aplikasi web bisa diuji untuk kasus "belum stabil" dan "stabil". Bisa dinyalakan/dimatikan juga lewat HTTP. Selama simulator aktif, **pembacaan port serial dihentikan** supaya angka tidak bergantian antara berat nyata dan berat buatan. |
 | **Port lokal bisa diatur, akses LAN default mati** | Port default **17777**. Checkbox *Izinkan akses dari LAN* default **tidak dicentang** → server hanya mendengarkan di `127.0.0.1`. Dicentang → `0.0.0.0` dan bisa diakses dari komputer lain di jaringan. |
 | **Sembunyi ke system tray** | Tombol X **menyembunyikan jendela, bukan mematikan program** — pembacaan timbangan berjalan terus. Ikon tray: klik ganda = tampilkan jendela; klik kanan = *Show window* / *Hide to tray* / *Restart Service* / **Exit**. Bisa juga mulai tanpa jendela (langsung ke tray). |
-| **Layar operator minimal, panel admin terpisah** | Saat dijalankan hanya ada angka berat, status koneksi (ONLINE / OFFLINE / SIMULATOR), tombol **Restart service**, **Exit application**, dan tombol **Admin** di balik kata sandi. Panel admin berisi kategori **Connection, Indicator, Network, Stability, Appearance, Security**, plus tab **Simulator** dan **Log**. |
+| **Layar operator minimal, panel admin terpisah** | Saat dijalankan hanya ada angka berat, status koneksi (ONLINE / OFFLINE / SIMULATOR), dan tiga tombol: **Restart service**, **Admin** (di balik kata sandi), **Exit application**. Kaki jendela: kredit *Ricky Hartono · Built with Rust · Version 1.0* di kiri dan ikon GitHub menuju repositori di kanan. Panel admin berisi kategori **Connection, Indicator, Network, Stability, Appearance, Security**, plus tab **Simulator** dan **Log**. |
 | **Tampilan bisa dipilih** | Tema **Gelap** (default) dan **Terang**, bisa diganti dari **Admin → Appearance**. Ukuran huruf dan jarak dibuat agar angka berat terbaca dari jauh. |
 
 ---
@@ -106,7 +106,7 @@ Program ini aplikasi berjendela, jadi cara yang tepat adalah **Task Scheduler** 
 pemicu *At log on* — bukan sebagai Windows Service (service tidak punya sesi grafis).
 
 1. Buka **Task Scheduler** → **Create Task**.
-2. Tab *General*: beri nama `Weightbridge Bridge`, pilih **Run only when user is logged on**.
+2. Tab *General*: beri nama `Universal Weightbridge Service`, pilih **Run only when user is logged on**.
 3. Tab *Triggers*: **New** → *Begin the task*: **At log on**.
 4. Tab *Actions*: **New** → *Start a program* →
    `C:\Weightbridge\WeightbridgeBridge.exe`, dan isi *Start in* dengan foldernya
