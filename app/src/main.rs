@@ -30,9 +30,10 @@ use weighbridge_core::{Command, Config, Engine, Logger, Snapshot};
 const APP_NAME: &str = "UNIVERSAL WEIGHTBRIDGE SERVICE";
 const REPO_URL: &str = "https://github.com/rickyhartono95/universal-weightbridge-service";
 
-/// Satu sumber versi: berkas `VERSION` di akar repo, dipakai juga saat menamai `.exe`.
+/// The version shown in the footer. It comes from the same constant the HTTP payload uses, so the
+/// window and `GET /api/status` can never advertise different versions of the same binary.
 fn app_version() -> &'static str {
-    include_str!("../../VERSION").trim()
+    weighbridge_core::VERSION
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]

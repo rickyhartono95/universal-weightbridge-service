@@ -3,4 +3,8 @@ dist/*
 !dist/universal-weightbridge-service_*.exe
 *.log
 weightbridge.config.json
+# The admin password hash + salt live here now. Ignored for the same reason the configuration is:
+# the app writes it next to the executable, and running it from a checkout must not put a
+# credential-shaped file in front of `git add -A`.
+weightbridge.security.json
 *.tmp

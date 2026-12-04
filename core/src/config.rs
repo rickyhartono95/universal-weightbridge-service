@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Version label of the application, taken from the `VERSION` file at the repository root by
+/// `build.rs`. Not `CARGO_PKG_VERSION`: Cargo demands `x.y.z`, while the shipped label is `1.0`,
+/// and having two of them is what made the GUI and the HTTP payload disagree.
+pub const VERSION: &str = env!("WB_VERSION");
 /// Port default: tidak dipakai layanan umum lain (80/8080/3000/5000/8000 sudah ramai).
 pub const DEFAULT_HTTP_PORT: u16 = 17777;
 pub const CONFIG_FILE_NAME: &str = "weightbridge.config.json";
@@ -489,6 +492,23 @@ mod tests {
         assert!(!cfg.http.lan_enabled);
         assert_eq!(cfg.http.port, DEFAULT_HTTP_PORT);
         assert_eq!(cfg.http.bind_addr(), "127.0.0.1:17777");
+    }
+
+    /// The version has exactly one source, and the crates that report it agree.
+    ///
+    /// This is not decoration: the GUI footer and `GET /api/status` used to announce `1.0` and
+    /// `1.0.0` for the same binary. Anybody reintroducing a second source — a literal, or another
+    /// `env!("CARGO_PKG_VERSION")` — fails here instead of shipping two versions of one program.
+    #[test]
+    fn version_comes_from_the_version_file() {
+        let from_file = include_str!("../../VERSION").trim();
+
+        assert_eq!(crate::config::VERSION, from_file, "config must report the VERSION file");
+        assert_eq!(crate::state::VERSION, from_file, "state must re-use that constant, not a copy");
+        assert!(
+            from_file.chars().next().is_some_and(|c| c.is_ascii_digit()),
+            "the VERSION file should start with a digit, got {from_file:?}"
+        );
     }
 
     #[test]

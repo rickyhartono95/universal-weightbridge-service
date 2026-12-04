@@ -286,8 +286,11 @@ sudo apt install mingw-w64            # linker provider
 
 **Release rule:** every commit pushed to `main` **must** include the freshly built `.exe`
 in `dist/`, named `universal-weightbridge-service_{version}.exe`. The version comes from the
-[`VERSION`](VERSION) file at the repository root — change it (and `version` in
-`Cargo.toml`) when bumping the version, then run `./build-windows.sh`.
+[`VERSION`](VERSION) file at the repository root, and that file is the *only* place a version
+bump happens: `core/build.rs` injects it into the binary, so the `.exe` filename, the footer,
+and `GET /api/status` all report the same label. Bump `VERSION`, then run
+`./build-windows.sh` — the `version` field in `Cargo.toml` stays `1.0.0` because Cargo requires
+a full `x.y.z` semver and it is not what ships.
 
 **Running the tests** (no window and no serial port needed, safe on any machine):
 

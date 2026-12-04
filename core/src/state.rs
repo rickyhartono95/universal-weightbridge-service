@@ -7,7 +7,8 @@
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+// `VERSION` is defined once, in `config`, where `build.rs` injects it from the VERSION file.
+pub use crate::config::VERSION;
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Reading {
